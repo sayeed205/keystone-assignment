@@ -1,132 +1,194 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# Keystone — Location-Based Inventory Reservation
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+A NestJS + PostgreSQL inventory reservation service inside a Turborepo + pnpm workspace, featuring deterministic location selection, strict stock invariants under concurrency, idempotent checkouts, automatic abandoned-session expiry, and an integrated TanStack Router + TanStack Query + shadcn/ui playground served from the same NestJS process.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+- **Live Hosted URL:** https://keystone.iahmed.qzz.io *(API base: `https://keystone.iahmed.qzz.io/api`)*
+- **Health Check:** https://keystone.iahmed.qzz.io/api/health
 
-## Description
+---
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+## Architecture & Workspace Layout
 
-## Project setup
-
-```bash
-$ bun install
+```text
+.
+├── apps/
+│   ├── api/                 # NestJS 12 (SWC) + Drizzle ORM + PostgreSQL + @nestjs/serve-static
+│   │   ├── drizzle/         # Versioned SQL migrations
+│   │   ├── src/
+│   │   │   ├── checkouts/   # State machine, idempotency, locking, expiry scheduler
+│   │   │   ├── inventory/   # Location selection ranking & atomic stock ledger
+│   │   │   ├── locations/   # Warehouse locations & service zone priorities
+│   │   │   ├── products/    # Product catalog
+│   │   │   ├── db/          # Drizzle module, schema, relations, PG error helpers
+│   │   │   └── health/      # DB readiness endpoint (/api/health)
+│   │   └── test/            # Supertest + real Postgres e2e & concurrency tests
+│   └── web/                 # Vite + TanStack Router + TanStack Query + shadcn/ui (base-nova)
+├── packages/
+│   └── contracts/           # Shared Zod schemas & TypeScript contracts (@keystone/contracts)
+└── Dockerfile               # 3-stage production build (pnpm + Turbo build + prune -> Node LTS runner)
 ```
 
-## Compile and run the project
+Both `apps/api` and `apps/web` share `@keystone/contracts`: request bodies are validated client-side with the exact same Zod schemas enforced server-side by NestJS 12's `StandardSchemaValidationPipe`. In production, NestJS compiles with **SWC** and serves `apps/web/dist` via `@nestjs/serve-static` (excluding `/api/*`), running as a single process on a single domain and port.
+
+---
+
+## Key Design Decisions & Reasoning
+
+### 1. Persistence Layer: PostgreSQL + Drizzle ORM
+- **Why PostgreSQL over SQLite or in-memory maps:**
+  - Real multi-connection concurrency with row-level locks (`SELECT ... FOR UPDATE`) and atomic conditional `UPDATE`s.
+  - Database-level `CHECK` constraints enforce core invariants even against direct SQL bugs:
+    - `stock >= 0`
+    - `reserved >= 0`
+    - `reserved <= stock` (guarantees `available = stock - reserved >= 0`)
+    - `quantity > 0`
+  - Survives container restarts and scales cleanly beyond a single process.
+- **Why Drizzle ORM:**
+  - Explicit SQL transaction primitives (`db.transaction`, `.for('update')`, `onConflictDoNothing`, conditional `UPDATE ... RETURNING *`) without hidden entity-hydration side effects (`save()` overwriting concurrent updates).
+  - Plain TypeScript schema types cleanly decoupled from domain modules.
+
+### 2. Concurrency & Locking Strategy
+- **Reserving stock (`POST /api/checkouts/:id/reserve`):**
+  1. Opens a Postgres transaction and locks the checkout row (`SELECT ... FROM checkouts WHERE id = $1 FOR UPDATE`) so parallel `reserve` calls for the same checkout serialize cleanly; if already `RESERVED`, returns the existing checkout without reserving twice.
+  2. Queries active locations holding `(stock - reserved) >= quantity` for the product and ranks candidates via the pure `rankCandidateLocations()` domain module.
+  3. Iterates ranked candidates and runs an **atomic conditional update**:
+     ```sql
+     UPDATE inventory
+     SET reserved = reserved + $qty, updated_at = NOW()
+     WHERE product_id = $productId
+       AND location_id = $candidateLocationId
+       AND (stock - reserved) >= $qty
+     RETURNING *
+     ```
+     If a concurrent checkout claimed the top candidate first, `RETURNING` yields 0 rows and the loop falls through cleanly to the next eligible location. This prevents deadlocks and avoids coarse table locks while guaranteeing zero overselling or over-reserving.
+- **Payment & expiry transitions:**
+  - `payment-success`, `payment-failure`, and `payment-abandoned` lock the checkout row with `FOR UPDATE`, validate the state transition, and atomically update both `inventory` and `checkouts` in the same transaction.
+  - `expireAbandonedCheckouts()` atomically claims expired rows via `UPDATE checkouts SET status = 'EXPIRED' WHERE status = 'ABANDONED' AND expires_at <= $now RETURNING *`, sorts them deterministically by `(locationId, productId)` to prevent lock-order deadlocks, and releases their reservations. Even across multiple API replicas, Postgres row locks ensure each expired checkout is released at most once.
+
+### 3. Checkout State Machine
+```text
+INITIATED ──(reserve)──▶ RESERVED ──(payment-success)──▶ SUCCEEDED (stock -= qty, reserved -= qty)
+                            │
+                            ├──(payment-failure)──────▶ FAILED    (reserved -= qty)
+                            │
+                            └──(payment-abandoned)────▶ ABANDONED (keeps reserved until expiresAt)
+                                                          │
+                                                          ├──(before expiresAt + retry success)──▶ SUCCEEDED
+                                                          ├──(before expiresAt + retry failure)──▶ FAILED
+                                                          └──(expiresAt <= now + expire sweep)───▶ EXPIRED (reserved -= qty)
+```
+- Payment before reservation (`INITIATED` → `payment-success`) is rejected with `409 Conflict`.
+- Payment retries after `expiresAt` (even before the expiry sweep runs) are rejected with `409 Conflict`.
+
+### 4. Idempotency (`POST /api/checkouts` & `POST /api/checkouts/:id/reserve`)
+- `POST /api/checkouts` requires an idempotency key (`Idempotency-Key` header, or `idempotencyKey` in JSON body; rejects if both are sent and disagree).
+- Computes a canonical SHA-256 `payloadHash` over `{ productId, quantity, deliveryPincode, deliveryCity, deliveryState }`.
+- Inserts with `ON CONFLICT (idempotency_key) DO NOTHING RETURNING *`. If a conflict occurs (including simultaneous `Promise.all` retries), it fetches the committed row:
+  - Matching `payloadHash` → returns the existing checkout (`201`).
+  - Different `payloadHash` → rejects with `409 Conflict`.
+
+### 5. Location Selection Logic
+Implemented as a pure, unit-tested domain function (`rankCandidateLocations`) in `apps/api/src/inventory/location-selection.ts`:
+1. Filters to `isActive === true` and `(stock - reserved) >= quantity` (single location must fulfill the full quantity — no splitting across locations).
+2. **Tier 1 (Service zone):** Locations serving `deliveryPincode`, sorted by lowest `priority` number first.
+3. **Tier 2 (Fallback, only if no service-zone location qualifies):**
+   1. Same `city` (case-insensitive, trimmed; prefers matching `state` first on tie)
+   2. Same `state`
+   3. Any active location
+4. Deterministic tie-breakers within the same tier: highest `available` stock, then `locationId` ascending.
+
+### 6. Background Expiry Trade-offs
+- `CheckoutExpiryScheduler` (`@nestjs/schedule` + `SchedulerRegistry`) sweeps expired checkouts every `EXPIRY_SWEEP_INTERVAL_MS` (default `5000` ms) with an in-process overlap guard, alongside `POST /api/checkouts/expire` for deterministic manual/test execution.
+- **Trade-off:** A delayed job queue (`@nestjs/bullmq` + Redis) would avoid periodic polling at very high throughput, at the cost of running Redis and synchronizing dual state. A Postgres composite index `(status, expires_at)` keeps periodic sweeps fast while keeping PostgreSQL as the single source of truth.
+
+---
+
+## Setup & Running Locally
+
+### Prerequisites
+- Node.js `>= 22` (Active LTS) & [pnpm](https://pnpm.io/) `>= 10`
+- PostgreSQL `>= 15` (or Docker)
+
+### Option A: Docker Container (Production Single-Process Image)
+```bash
+# Build the multi-stage image
+docker build -t keystone-inventory .
+
+# Run against your PostgreSQL instance
+docker run --rm -p 3000:3000 \
+  -e DATABASE_URL="postgres://admin:password@host.docker.internal:5432/keystone" \
+  keystone-inventory
+```
+- App + UI Playground: `http://localhost:3000`
+- API Base URL: `http://localhost:3000/api`
+- Health Check: `http://localhost:3000/api/health`
+
+### Option B: Local Development (with Hot Reload + TanStack Devtools)
+1. **Start PostgreSQL** (for example via Docker):
+   ```bash
+   docker run -d --name keystone-pg \
+     -e POSTGRES_DB=keystone \
+     -e POSTGRES_USER=admin \
+     -e POSTGRES_PASSWORD=password \
+     -p 5432:5432 postgres:16-alpine
+   ```
+2. **Configure environment:**
+   ```bash
+   cp .env.example .env
+   cp apps/api/.env.example apps/api/.env
+   ```
+3. **Install dependencies and start dev servers** (`contracts` watch + NestJS SWC watch on `:3000` + Vite + TanStack Devtools on `:5173`):
+   ```bash
+   pnpm install
+   pnpm run dev
+   ```
+   Open `http://localhost:5173` for the Vite dev UI (with `/api` proxied to NestJS `:3000` and unified TanStack Router + TanStack Query Devtools), or build & serve everything from NestJS on `:3000`:
+   ```bash
+   pnpm run build
+   NODE_ENV=production node apps/api/dist/main.js
+   ```
+
+---
+
+## Running Tests & Checks
+
+Ensure Postgres is running and `.env` / `apps/api/.env` points `DATABASE_URL` at your database (e2e tests `TRUNCATE` tables between test cases):
 
 ```bash
-# development
-$ bun run start
+# Unit tests (pure domain rules, state machine, idempotency, scheduler, env, health)
+pnpm run test
 
-# watch mode
-$ bun run start:dev
+# Unit test coverage
+pnpm run test:cov
 
-# production mode
-$ bun run start:prod
+# E2E & parallel concurrency tests against real PostgreSQL
+pnpm run test:e2e
+
+# Type-aware lint across API and Web
+pnpm run lint
+
+# Full production build (contracts + NestJS SWC + Vite SPA)
+pnpm run build
 ```
 
-## Run tests
+---
 
-```bash
-# unit tests
-$ bun run test
+## API Reference (Base: `/api`)
 
-# e2e tests
-$ bun run test:e2e
-
-# test coverage
-$ bun run test:cov
-```
-
-## Deployment
-
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
-
-```bash
-$ bun install -g @nestjs/mau
-$ mau deploy
-```
-
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
-
-## Observability
-
-In production applications, observability is essential for understanding how your system behaves, detecting issues early, and maintaining reliable performance.
-
-[NestJS Observe](https://observe.nestjs.com) automatically instruments your NestJS application, giving you deep visibility into your system with minimal setup:
-
-- **Distributed tracing:** Follow requests across services and understand how they flow through your system.
-- **Waterfall analysis:** Visualize request execution and identify slow operations, bottlenecks, and unexpected delays.
-- **Performance analysis:** Analyze application performance in real time and quickly pinpoint areas that need optimization.
-- **Metrics:** Track key application and infrastructure metrics to understand system health and performance trends.
-- **Logging:** Centralize and correlate logs with traces and other telemetry to make debugging easier.
-- **Error tracking:** Detect errors quickly and investigate their root causes with the surrounding context.
-- **SLA monitoring:** Track service-level objectives and identify when your application is approaching or exceeding defined thresholds.
-- **Alarms and alerts:** Set up alerts for critical errors, performance degradation, SLA violations, and other anomalies so your team can react quickly.
-
-To add it to this project, run this and approve the code it prints at [observe.nestjs.com/link](https://observe.nestjs.com/link) - signing up for free if you have no account:
-
-```bash
-$ npx @nestjs/observe link
-```
-
-It installs `@nestjs/observe`, wires it into `AppModule` and `main.ts`, and writes the app key and secret into `.env`, which every `nest start` script (`start`, `start:dev`, `start:debug`) then loads. In production, set `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` in the environment instead.
-
-Or do it by hand:
-
-```bash
-$ bun install @nestjs/observe
-```
-
-Then follow the [setup guide](https://docs.nestjs.com/observability/sdk) - it takes a single import and an app key.
-
-The free plan needs no payment details and covers 300,000 events a month. You can also browse the [live demo](https://www.observe-demo.nestjs.com/dashboard) first - the whole dashboard over a busy service's data, with nothing to install.
-
-## Resources
-
-Check out a few resources that may come in handy when working with NestJS:
-
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Auto-instrument your application with [NestJS Observe](https://observe.nestjs.com). Distributed tracing, metrics, and logging made easy. Error tracking and performance monitoring for your NestJS applications.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
-
-## Support
-
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
-
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+| Operation | Method & Path | Notes |
+| --- | --- | --- |
+| Health check | `GET /api/health` | Verifies PostgreSQL connectivity (`SELECT 1`) |
+| Create product | `POST /api/products` | `{ sku, name }` |
+| List / get products | `GET /api/products`, `GET /api/products/:id` | |
+| Create location | `POST /api/locations` | `{ name, city, state, isActive?, serviceZones?: [{ pincode, priority }] }` |
+| List / toggle location | `GET /api/locations`, `PATCH /api/locations/:id/status` | `{ isActive }` |
+| Add inventory | `POST /api/inventory` | `{ productId, locationId, quantity }` |
+| Query product availability | `GET /api/products/:id/availability` | Returns `totalStock`, `totalReserved`, `available`, and location breakdown |
+| Query location inventory | `GET /api/inventory`, `GET /api/locations/:id/inventory` | Optional `?productId=&locationId=` filters |
+| Start checkout | `POST /api/checkouts` | Requires `Idempotency-Key` header (or `idempotencyKey` body field) |
+| Reserve inventory | `POST /api/checkouts/:id/reserve` | Idempotent; selects single location atomically |
+| Payment success | `POST /api/checkouts/:id/payment-success` | Deducts `stock` and clears `reserved` |
+| Payment failure | `POST /api/checkouts/:id/payment-failure` | Releases `reserved` immediately |
+| Payment user-dropped | `POST /api/checkouts/:id/payment-abandoned` | Optional `{ retryWindowMs }`; keeps stock until `expiresAt` |
+| Expire abandoned | `POST /api/checkouts/expire` | Expires past-due `ABANDONED` checkouts and releases `reserved` |
+| List / get checkouts | `GET /api/checkouts`, `GET /api/checkouts/:id` | |
