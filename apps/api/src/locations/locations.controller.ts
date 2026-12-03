@@ -3,9 +3,9 @@ import {
   type CreateLocationInput,
   type UpdateLocationStatusInput,
   createLocationSchema,
-  locationIdParamSchema,
   updateLocationStatusSchema,
-} from './locations.schemas.js';
+  uuidParamSchema,
+} from '@keystone/contracts';
 import { LocationsService } from './locations.service.js';
 
 @Controller('locations')
@@ -23,13 +23,13 @@ export class LocationsController {
   }
 
   @Get(':id')
-  findOne(@Param('id', { schema: locationIdParamSchema }) id: string) {
+  findOne(@Param('id', { schema: uuidParamSchema }) id: string) {
     return this.locations.findOne(id);
   }
 
   @Patch(':id/status')
   setActive(
-    @Param('id', { schema: locationIdParamSchema }) id: string,
+    @Param('id', { schema: uuidParamSchema }) id: string,
     @Body({ schema: updateLocationStatusSchema }) body: UpdateLocationStatusInput,
   ) {
     return this.locations.setActive(id, body.isActive);

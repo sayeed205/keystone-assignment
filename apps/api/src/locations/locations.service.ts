@@ -9,7 +9,7 @@ import {
   locations,
 } from '../db/schema.js';
 import { DomainEventsService } from '../events/domain-events.service.js';
-import type { CreateLocationInput, LocationResponse } from './locations.schemas.js';
+import type { CreateLocationInput, LocationResponse } from '@keystone/contracts';
 
 function toLocationResponse(row: LocationRow, zones: ServiceZoneRow[]): LocationResponse {
   return {

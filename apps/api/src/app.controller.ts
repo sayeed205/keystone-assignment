@@ -1,12 +1,13 @@
 import { Controller, Get } from '@nestjs/common';
-import { AppService } from './app.service.js';
 
 @Controller()
 export class AppController {
-  constructor(private readonly appService: AppService) {}
-
   @Get()
   getRoot() {
-    return this.appService.getRootInfo();
+    return {
+      service: 'keystone-inventory-reservation',
+      status: 'ok',
+      health: '/api/health',
+    };
   }
 }

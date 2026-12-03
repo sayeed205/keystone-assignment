@@ -1,3 +1,4 @@
+import { type DomainEvent, type DomainEventType, SSE_CONNECTED_EVENT } from '@keystone/contracts';
 import { Injectable, type MessageEvent, type OnModuleDestroy } from '@nestjs/common';
 import {
   type Observable,
@@ -10,34 +11,12 @@ import {
   takeUntil,
 } from 'rxjs';
 
-export type DomainEventType = 'catalog.changed' | 'inventory.changed' | 'checkout.changed';
-
-export interface DomainEvent {
-  type: DomainEventType;
-  timestamp: string;
-}
-
-export interface AbandonedCheckoutSignal {
-  checkoutId: string;
-  expiresAt: Date;
-}
-
 const KEEPALIVE_INTERVAL_MS = 25_000;
 
 @Injectable()
 export class DomainEventsService implements OnModuleDestroy {
   private readonly events$ = new Subject<DomainEvent>();
-  private readonly abandonedSubject$ = new Subject<AbandonedCheckoutSignal>();
-  private readonly resolvedSubject$ = new Subject<string>();
   private readonly shutdown$ = new Subject<void>();
-
-  get abandoned$(): Observable<AbandonedCheckoutSignal> {
-    return this.abandonedSubject$.asObservable();
-  }
-
-  get resolved$(): Observable<string> {
-    return this.resolvedSubject$.asObservable();
-  }
 
   emit(type: DomainEventType): void {
     this.events$.next({
@@ -46,17 +25,9 @@ export class DomainEventsService implements OnModuleDestroy {
     });
   }
 
-  notifyCheckoutAbandoned(checkoutId: string, expiresAt: Date): void {
-    this.abandonedSubject$.next({ checkoutId, expiresAt });
-  }
-
-  notifyCheckoutResolved(checkoutId: string): void {
-    this.resolvedSubject$.next(checkoutId);
-  }
-
   stream(signal?: AbortSignal): Observable<MessageEvent> {
     const initial$ = of<MessageEvent>({
-      type: 'connected',
+      type: SSE_CONNECTED_EVENT,
       data: { ok: true, timestamp: new Date().toISOString() },
     });
 
@@ -81,7 +52,5 @@ export class DomainEventsService implements OnModuleDestroy {
     this.shutdown$.next();
     this.shutdown$.complete();
     this.events$.complete();
-    this.abandonedSubject$.complete();
-    this.resolvedSubject$.complete();
   }
 }

@@ -1,22 +1,25 @@
+import type {
+  AddInventoryInput,
+  InventoryItemResponse,
+  InventoryQueryInput,
+  ProductAvailabilityResponse,
+  ServiceZoneResponse,
+} from '@keystone/contracts';
 import {
   ConflictException,
+  Inject,
   Injectable,
   InternalServerErrorException,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
 import { InjectDrizzle } from '@nestjs/drizzle';
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, exists, inArray, sql } from 'drizzle-orm';
+import { CLOCK, type Clock, systemClock } from '../clock.js';
 import type { Database, DbTransaction } from '../db/database.js';
 import { isForeignKeyViolation } from '../db/pg-errors.js';
 import { inventory, locationServiceZones, locations, products } from '../db/schema.js';
 import { DomainEventsService } from '../events/domain-events.service.js';
-import type {
-  AddInventoryInput,
-  InventoryItemResponse,
-  InventoryQueryInput,
-  ProductAvailabilityResponse,
-} from './inventory.schemas.js';
 import { type SelectionTier, rankCandidateLocations } from './location-selection.js';
 
 export interface ReserveStockParams {
@@ -41,9 +44,11 @@ export class InventoryService {
   constructor(
     @InjectDrizzle() private readonly db: Database,
     @Optional() private readonly domainEvents?: DomainEventsService,
+    @Optional() @Inject(CLOCK) private readonly clock: Clock = systemClock,
   ) {}
 
   async addStock(input: AddInventoryInput): Promise<InventoryItemResponse> {
+    const now = this.clock.now();
     try {
       const [upserted] = await this.db
         .insert(inventory)
@@ -52,12 +57,13 @@ export class InventoryService {
           locationId: input.locationId,
           stock: input.quantity,
           reserved: 0,
+          updatedAt: now,
         })
         .onConflictDoUpdate({
           target: [inventory.productId, inventory.locationId],
           set: {
             stock: sql`${inventory.stock} + ${input.quantity}`,
-            updatedAt: sql`NOW()`,
+            updatedAt: now,
           },
         })
         .returning();
@@ -97,6 +103,34 @@ export class InventoryService {
       .where(eq(inventory.productId, productId))
       .orderBy(asc(locations.name), asc(locations.id));
 
+    const zonesByLocation = new Map<string, ServiceZoneResponse[]>();
+    if (rows.length > 0) {
+      const zoneRows = await this.db
+        .select({
+          locationId: locationServiceZones.locationId,
+          pincode: locationServiceZones.pincode,
+          priority: locationServiceZones.priority,
+        })
+        .from(locationServiceZones)
+        .where(
+          inArray(
+            locationServiceZones.locationId,
+            rows.map((row) => row.locationId),
+          ),
+        )
+        .orderBy(asc(locationServiceZones.priority), asc(locationServiceZones.pincode));
+
+      for (const zone of zoneRows) {
+        const list = zonesByLocation.get(zone.locationId);
+        const entry = { pincode: zone.pincode, priority: zone.priority };
+        if (list) {
+          list.push(entry);
+        } else {
+          zonesByLocation.set(zone.locationId, [entry]);
+        }
+      }
+    }
+
     let totalStock = 0;
     let totalReserved = 0;
 
@@ -108,6 +142,7 @@ export class InventoryService {
       return {
         ...row,
         available: row.stock - row.reserved,
+        serviceZones: zonesByLocation.get(row.locationId) ?? [],
       };
     });
 
@@ -169,12 +204,13 @@ export class InventoryService {
 
   /**
    * Transactional seam: selects the highest-ranked eligible location and atomically
-   * increments `reserved` only if `(stock - reserved) >= quantity`.
-   * If a concurrent transaction claims a candidate first, it falls through to the next candidate.
+   * increments `reserved` only if `(stock - reserved) >= quantity` and the location remains active.
+   * If a concurrent transaction claims or deactivates a candidate first, it falls through to the next candidate.
    */
   async reserveForCheckout(
     tx: DbTransaction,
     params: ReserveStockParams,
+    now: Date = this.clock.now(),
   ): Promise<ReservedStockResult> {
     const rows = await tx
       .select({
@@ -216,13 +252,19 @@ export class InventoryService {
         .update(inventory)
         .set({
           reserved: sql`${inventory.reserved} + ${params.quantity}`,
-          updatedAt: sql`NOW()`,
+          updatedAt: now,
         })
         .where(
           and(
             eq(inventory.productId, params.productId),
             eq(inventory.locationId, candidate.locationId),
             sql`${inventory.stock} - ${inventory.reserved} >= ${params.quantity}`,
+            exists(
+              tx
+                .select({ id: locations.id })
+                .from(locations)
+                .where(and(eq(locations.id, inventory.locationId), eq(locations.isActive, true))),
+            ),
           ),
         )
         .returning();
@@ -252,13 +294,14 @@ export class InventoryService {
     productId: string,
     locationId: string,
     quantity: number,
+    now: Date = this.clock.now(),
   ): Promise<void> {
     const [updated] = await tx
       .update(inventory)
       .set({
         stock: sql`${inventory.stock} - ${quantity}`,
         reserved: sql`${inventory.reserved} - ${quantity}`,
-        updatedAt: sql`NOW()`,
+        updatedAt: now,
       })
       .where(
         and(
@@ -285,12 +328,13 @@ export class InventoryService {
     productId: string,
     locationId: string,
     quantity: number,
+    now: Date = this.clock.now(),
   ): Promise<void> {
     const [updated] = await tx
       .update(inventory)
       .set({
         reserved: sql`${inventory.reserved} - ${quantity}`,
-        updatedAt: sql`NOW()`,
+        updatedAt: now,
       })
       .where(
         and(

@@ -2,8 +2,8 @@ import { Body, Controller, Get, Param, Post } from '@nestjs/common';
 import {
   type CreateProductInput,
   createProductSchema,
-  productIdParamSchema,
-} from './products.schemas.js';
+  uuidParamSchema,
+} from '@keystone/contracts';
 import { ProductsService } from './products.service.js';
 
 @Controller('products')
@@ -21,7 +21,7 @@ export class ProductsController {
   }
 
   @Get(':id')
-  findOne(@Param('id', { schema: productIdParamSchema }) id: string) {
+  findOne(@Param('id', { schema: uuidParamSchema }) id: string) {
     return this.products.findOne(id);
   }
 }

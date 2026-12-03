@@ -4,7 +4,6 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { ServeStaticModule } from '@nestjs/serve-static';
 import path from 'node:path';
 import { AppController } from './app.controller.js';
-import { AppService } from './app.service.js';
 import { CheckoutsModule } from './checkouts/checkouts.module.js';
 import { validateEnv } from './config/env.js';
 import { DbModule } from './db/db.module.js';
@@ -35,6 +34,5 @@ import { ProductsModule } from './products/products.module.js';
     CheckoutsModule,
   ],
   controllers: [AppController],
-  providers: [AppService],
 })
 export class AppModule {}

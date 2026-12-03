@@ -5,7 +5,7 @@ import type { Database } from '../db/database.js';
 import { isUniqueViolation } from '../db/pg-errors.js';
 import { type ProductRow, products } from '../db/schema.js';
 import { DomainEventsService } from '../events/domain-events.service.js';
-import type { CreateProductInput, ProductResponse } from './products.schemas.js';
+import type { CreateProductInput, ProductResponse } from '@keystone/contracts';
 
 function toProductResponse(row: ProductRow): ProductResponse {
   return {

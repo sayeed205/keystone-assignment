@@ -5,7 +5,7 @@ import {
   addInventorySchema,
   inventoryQuerySchema,
   uuidParamSchema,
-} from './inventory.schemas.js';
+} from '@keystone/contracts';
 import { InventoryService } from './inventory.service.js';
 
 @Controller()

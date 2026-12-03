@@ -1,35 +1,121 @@
 import {
+  type AbandonCheckoutInput,
+  type CheckoutResponse,
+  type CheckoutStatus,
+  type CreateCheckoutInput,
+  type ExpireCheckoutsResponse,
+  idempotencyKeySchema,
+} from '@keystone/contracts';
+import {
+  BadRequestException,
   ConflictException,
   Inject,
   Injectable,
   InternalServerErrorException,
   NotFoundException,
+  type OnApplicationBootstrap,
   Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDrizzle } from '@nestjs/drizzle';
-import { and, desc, eq, isNotNull, lte } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, lte } from 'drizzle-orm';
+import { createHash } from 'node:crypto';
+import { CLOCK, type Clock, systemClock } from '../clock.js';
+import type { AppEnv } from '../config/env.js';
 import type { Database } from '../db/database.js';
 import { isForeignKeyViolation } from '../db/pg-errors.js';
 import { type CheckoutRow, checkouts } from '../db/schema.js';
 import { DomainEventsService } from '../events/domain-events.service.js';
 import { InventoryService } from '../inventory/inventory.service.js';
-import {
-  assertCanMarkPaymentAbandoned,
-  assertCanMarkPaymentFailed,
-  assertCanMarkPaymentSuccess,
-  evaluateReserveTransition,
-} from './checkout-state.js';
-import type {
-  AbandonCheckoutInput,
-  CheckoutResponse,
-  CreateCheckoutInput,
-  ExpireCheckoutsResponse,
-} from './checkouts.schemas.js';
-import { CLOCK, type Clock, systemClock } from './clock.js';
-import { hashCheckoutPayload, resolveIdempotencyKey } from './idempotency.js';
+import { CheckoutExpiryScheduler } from './checkout-expiry.scheduler.js';
 
 const DEFAULT_RETRY_WINDOW_MS = 15 * 60 * 1000;
+
+function resolveIdempotencyKey(headerKey?: string, bodyKey?: string): string {
+  const normalizedHeader = headerKey?.trim();
+  const normalizedBody = bodyKey?.trim();
+
+  if (normalizedHeader && normalizedBody && normalizedHeader !== normalizedBody) {
+    throw new BadRequestException(
+      'Idempotency-Key header and body idempotencyKey must match when both are provided',
+    );
+  }
+
+  const candidate = normalizedHeader || normalizedBody;
+  if (!candidate) {
+    throw new BadRequestException(
+      'An idempotency key is required via Idempotency-Key header or idempotencyKey body field',
+    );
+  }
+
+  const parsed = idempotencyKeySchema.safeParse(candidate);
+  if (!parsed.success) {
+    throw new BadRequestException(parsed.error.issues.map((issue) => issue.message).join('; '));
+  }
+
+  return parsed.data;
+}
+
+function hashCheckoutPayload(input: CreateCheckoutInput): string {
+  const canonical = JSON.stringify({
+    productId: input.productId,
+    quantity: input.quantity,
+    deliveryPincode: input.deliveryPincode,
+    deliveryCity: input.deliveryCity,
+    deliveryState: input.deliveryState,
+  });
+
+  return createHash('sha256').update(canonical).digest('hex');
+}
+
+function evaluateReserveTransition(status: CheckoutStatus): 'RESERVE' | 'RETURN_EXISTING' {
+  if (status === 'INITIATED') {
+    return 'RESERVE';
+  }
+  if (status === 'RESERVED') {
+    return 'RETURN_EXISTING';
+  }
+  throw new ConflictException(`Cannot reserve checkout in status ${status}`);
+}
+
+function assertCanResolvePayment(
+  status: CheckoutStatus,
+  expiresAt: Date | null,
+  now: Date,
+  outcome: 'succeeded' | 'failed',
+): void {
+  if (outcome === 'succeeded' && status === 'INITIATED') {
+    throw new ConflictException('Checkout must reserve stock before payment can succeed');
+  }
+  if (status === 'RESERVED') {
+    return;
+  }
+  if (status === 'ABANDONED') {
+    if (!expiresAt || expiresAt.getTime() <= now.getTime()) {
+      throw new ConflictException('Abandoned checkout retry window has expired');
+    }
+    return;
+  }
+  throw new ConflictException(`Cannot mark payment ${outcome} for checkout in status ${status}`);
+}
+
+function assertCanMarkPaymentAbandoned(status: CheckoutStatus): void {
+  if (status !== 'RESERVED') {
+    throw new ConflictException(
+      `Cannot mark payment user-dropped/abandoned for checkout in status ${status}`,
+    );
+  }
+}
+
+function assertCanExpireAbandoned(
+  status: CheckoutStatus,
+  expiresAt: Date | null,
+  now: Date,
+): void {
+  if (status !== 'ABANDONED' || !expiresAt || expiresAt.getTime() > now.getTime()) {
+    throw new ConflictException(`Cannot expire checkout in status ${status}`);
+  }
+}
 
 function toCheckoutResponse(row: CheckoutRow): CheckoutResponse {
   return {
@@ -50,20 +136,26 @@ function toCheckoutResponse(row: CheckoutRow): CheckoutResponse {
 }
 
 @Injectable()
-export class CheckoutsService {
+export class CheckoutsService implements OnApplicationBootstrap {
   private readonly defaultRetryWindowMs: number;
 
   constructor(
     @InjectDrizzle() private readonly db: Database,
     private readonly inventory: InventoryService,
-    @Optional() private readonly config?: ConfigService,
+    @Optional() private readonly config?: ConfigService<AppEnv>,
     @Optional() @Inject(CLOCK) private readonly clock: Clock = systemClock,
     @Optional() private readonly domainEvents?: DomainEventsService,
+    @Optional() private readonly expiryScheduler?: CheckoutExpiryScheduler,
   ) {
-    const rawWindow = this.config?.get<string>('ABANDONED_RETRY_WINDOW_MS');
-    const parsed = rawWindow ? Number(rawWindow) : NaN;
     this.defaultRetryWindowMs =
-      Number.isInteger(parsed) && parsed > 0 ? parsed : DEFAULT_RETRY_WINDOW_MS;
+      this.config?.get('ABANDONED_RETRY_WINDOW_MS', { infer: true }) ?? DEFAULT_RETRY_WINDOW_MS;
+  }
+
+  async onApplicationBootstrap(): Promise<void> {
+    await this.expiryScheduler?.initialize({
+      expireDue: () => this.expireAbandonedCheckouts(),
+      listPending: () => this.findPendingAbandoned(),
+    });
   }
 
   async startCheckout(
@@ -97,26 +189,40 @@ export class CheckoutsService {
         return toCheckoutResponse(inserted);
       }
 
-      const [existing] = await this.db
-        .select()
-        .from(checkouts)
-        .where(eq(checkouts.idempotencyKey, idempotencyKey));
-
-      if (!existing) {
-        throw new InternalServerErrorException('Idempotent checkout record disappeared');
-      }
-
-      if (existing.payloadHash !== payloadHash) {
-        throw new ConflictException('Idempotency key already used with a different payload');
-      }
-
-      return toCheckoutResponse(existing);
+      return this.resolveExistingIdempotentCheckout(idempotencyKey, payloadHash);
     } catch (error) {
       if (isForeignKeyViolation(error)) {
+        const [existing] = await this.db
+          .select()
+          .from(checkouts)
+          .where(eq(checkouts.idempotencyKey, idempotencyKey));
+        if (existing) {
+          throw new ConflictException('Idempotency key already used with a different payload');
+        }
         throw new NotFoundException(`Product ${input.productId} not found`);
       }
       throw error;
     }
+  }
+
+  private async resolveExistingIdempotentCheckout(
+    idempotencyKey: string,
+    payloadHash: string,
+  ): Promise<CheckoutResponse> {
+    const [existing] = await this.db
+      .select()
+      .from(checkouts)
+      .where(eq(checkouts.idempotencyKey, idempotencyKey));
+
+    if (!existing) {
+      throw new InternalServerErrorException('Idempotent checkout record disappeared');
+    }
+
+    if (existing.payloadHash !== payloadHash) {
+      throw new ConflictException('Idempotency key already used with a different payload');
+    }
+
+    return toCheckoutResponse(existing);
   }
 
   async reserve(checkoutId: string): Promise<CheckoutResponse> {
@@ -131,25 +237,29 @@ export class CheckoutsService {
         throw new NotFoundException(`Checkout ${checkoutId} not found`);
       }
 
-      const decision = evaluateReserveTransition(checkout.status);
-      if (decision.action === 'RETURN_EXISTING') {
+      if (evaluateReserveTransition(checkout.status) === 'RETURN_EXISTING') {
         return { response: toCheckoutResponse(checkout), changed: false };
       }
 
-      const reserved = await this.inventory.reserveForCheckout(tx, {
-        productId: checkout.productId,
-        quantity: checkout.quantity,
-        deliveryPincode: checkout.deliveryPincode,
-        deliveryCity: checkout.deliveryCity,
-        deliveryState: checkout.deliveryState,
-      });
+      const now = this.clock.now();
+      const reserved = await this.inventory.reserveForCheckout(
+        tx,
+        {
+          productId: checkout.productId,
+          quantity: checkout.quantity,
+          deliveryPincode: checkout.deliveryPincode,
+          deliveryCity: checkout.deliveryCity,
+          deliveryState: checkout.deliveryState,
+        },
+        now,
+      );
 
       const [updated] = await tx
         .update(checkouts)
         .set({
           locationId: reserved.locationId,
           status: 'RESERVED',
-          updatedAt: this.clock.now(),
+          updatedAt: now,
         })
         .where(eq(checkouts.id, checkoutId))
         .returning();
@@ -159,6 +269,7 @@ export class CheckoutsService {
 
     if (result.changed) {
       this.domainEvents?.emit('checkout.changed');
+      this.domainEvents?.emit('inventory.changed');
     }
     return result.response;
   }
@@ -176,7 +287,7 @@ export class CheckoutsService {
       }
 
       const now = this.clock.now();
-      assertCanMarkPaymentSuccess(checkout.status, checkout.expiresAt, now);
+      assertCanResolvePayment(checkout.status, checkout.expiresAt, now, 'succeeded');
 
       if (!checkout.locationId) {
         throw new InternalServerErrorException(
@@ -189,6 +300,7 @@ export class CheckoutsService {
         checkout.productId,
         checkout.locationId,
         checkout.quantity,
+        now,
       );
 
       const [saved] = await tx
@@ -203,8 +315,9 @@ export class CheckoutsService {
       return toCheckoutResponse(saved);
     });
 
-    this.domainEvents?.notifyCheckoutResolved(updated.id);
+    this.expiryScheduler?.cancelExpiry(updated.id);
     this.domainEvents?.emit('checkout.changed');
+    this.domainEvents?.emit('inventory.changed');
     return updated;
   }
 
@@ -221,7 +334,7 @@ export class CheckoutsService {
       }
 
       const now = this.clock.now();
-      assertCanMarkPaymentFailed(checkout.status, checkout.expiresAt, now);
+      assertCanResolvePayment(checkout.status, checkout.expiresAt, now, 'failed');
 
       if (!checkout.locationId) {
         throw new InternalServerErrorException(
@@ -234,6 +347,7 @@ export class CheckoutsService {
         checkout.productId,
         checkout.locationId,
         checkout.quantity,
+        now,
       );
 
       const [saved] = await tx
@@ -248,8 +362,9 @@ export class CheckoutsService {
       return toCheckoutResponse(saved);
     });
 
-    this.domainEvents?.notifyCheckoutResolved(updated.id);
+    this.expiryScheduler?.cancelExpiry(updated.id);
     this.domainEvents?.emit('checkout.changed');
+    this.domainEvents?.emit('inventory.changed');
     return updated;
   }
 
@@ -288,7 +403,7 @@ export class CheckoutsService {
       return { response: toCheckoutResponse(saved), expiresAt };
     });
 
-    this.domainEvents?.notifyCheckoutAbandoned(result.response.id, result.expiresAt);
+    this.expiryScheduler?.scheduleExpiry(result.response.id, result.expiresAt);
     this.domainEvents?.emit('checkout.changed');
     return result.response;
   }
@@ -297,41 +412,54 @@ export class CheckoutsService {
     const result = await this.db.transaction(async (tx) => {
       const now = this.clock.now();
 
-      const expiredRows = await tx
-        .update(checkouts)
-        .set({
-          status: 'EXPIRED',
-          updatedAt: now,
-        })
+      const dueRows = await tx
+        .select()
+        .from(checkouts)
         .where(and(eq(checkouts.status, 'ABANDONED'), lte(checkouts.expiresAt, now)))
-        .returning();
+        .orderBy(asc(checkouts.locationId), asc(checkouts.productId), asc(checkouts.id))
+        .for('update');
 
-      const sortedRows = expiredRows.slice().sort((a, b) => {
-        const locCompare = (a.locationId ?? '').localeCompare(b.locationId ?? '');
-        if (locCompare !== 0) return locCompare;
-        return a.productId.localeCompare(b.productId);
-      });
+      if (dueRows.length === 0) {
+        return { expiredCount: 0, expiredCheckoutIds: [] };
+      }
 
-      for (const row of sortedRows) {
+      for (const row of dueRows) {
+        assertCanExpireAbandoned(row.status, row.expiresAt, now);
         if (!row.locationId) {
           throw new InternalServerErrorException(
             `Expired checkout ${row.id} had no reserved location`,
           );
         }
-        await this.inventory.releaseReservation(tx, row.productId, row.locationId, row.quantity);
+        await this.inventory.releaseReservation(
+          tx,
+          row.productId,
+          row.locationId,
+          row.quantity,
+          now,
+        );
       }
 
+      const expiredIds = dueRows.map((row) => row.id);
+      await tx
+        .update(checkouts)
+        .set({
+          status: 'EXPIRED',
+          updatedAt: now,
+        })
+        .where(inArray(checkouts.id, expiredIds));
+
       return {
-        expiredCount: expiredRows.length,
-        expiredCheckoutIds: expiredRows.map((row) => row.id),
+        expiredCount: expiredIds.length,
+        expiredCheckoutIds: expiredIds,
       };
     });
 
     if (result.expiredCount > 0) {
       for (const id of result.expiredCheckoutIds) {
-        this.domainEvents?.notifyCheckoutResolved(id);
+        this.expiryScheduler?.cancelExpiry(id);
       }
       this.domainEvents?.emit('checkout.changed');
+      this.domainEvents?.emit('inventory.changed');
     }
 
     return result;

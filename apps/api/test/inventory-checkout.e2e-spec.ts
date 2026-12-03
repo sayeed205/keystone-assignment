@@ -6,8 +6,7 @@ import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import { AppModule } from '../src/app.module.js';
 import { configureApp } from '../src/app.setup.js';
-import { EXPIRY_SCHEDULER_ENABLED } from '../src/checkouts/checkout-expiry.scheduler.js';
-import { CLOCK, type Clock } from '../src/checkouts/clock.js';
+import { CLOCK, type Clock } from '../src/clock.js';
 import type { Database } from '../src/db/database.js';
 
 class FakeClock implements Clock {
@@ -39,8 +38,6 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
     })
       .overrideProvider(CLOCK)
       .useValue(fakeClock)
-      .overrideProvider(EXPIRY_SCHEDULER_ENABLED)
-      .useValue(false)
       .compile();
 
     app = moduleFixture.createNestApplication();
@@ -298,6 +295,12 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
 
     await request(app.getHttpServer())
       .post(`/api/checkouts/${created.body.id}/payment-success`)
+      .expect(409);
+    await request(app.getHttpServer())
+      .post(`/api/checkouts/${created.body.id}/payment-failure`)
+      .expect(409);
+    await request(app.getHttpServer())
+      .post(`/api/checkouts/${created.body.id}/reserve`)
       .expect(409);
   });
 
@@ -597,6 +600,10 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
     expect(p1Avail.body.totalStock).toBe(0);
     expect(p1Avail.body.available).toBe(0);
     expect(p1Avail.body.locations[0].isActive).toBe(false);
+    expect(p1Avail.body.locations[0].serviceZones).toEqual([
+      { pincode: '560001', priority: 1 },
+      { pincode: '560002', priority: 2 },
+    ]);
   });
 
   it('supports retrying abandoned checkouts before expiry, multi-checkout expiry sweeps, and parallel idempotent creates', async () => {
@@ -744,5 +751,53 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
       .get(`/api/checkouts/${cSuccess.id}`)
       .expect(200);
     expect(fetched.body.status).toBe('SUCCEEDED');
+
+    // Terminal state guards & INITIATED guards
+    await request(app.getHttpServer()).post(`/api/checkouts/${cSuccess.id}/reserve`).expect(409);
+    await request(app.getHttpServer()).post(`/api/checkouts/${cSuccess.id}/payment-success`).expect(409);
+    await request(app.getHttpServer()).post(`/api/checkouts/${cSuccess.id}/payment-failure`).expect(409);
+    await request(app.getHttpServer()).post(`/api/checkouts/${cSuccess.id}/payment-abandoned`).expect(409);
+
+    const initiatedOnly = await startCheckout(
+      {
+        productId: p1.id,
+        quantity: 1,
+        deliveryPincode: '560001',
+        deliveryCity: 'Bengaluru',
+        deliveryState: 'Karnataka',
+      },
+      'initiated-only-guards',
+    ).expect(201);
+    await request(app.getHttpServer())
+      .post(`/api/checkouts/${initiatedOnly.body.id}/payment-failure`)
+      .expect(409);
+    await request(app.getHttpServer())
+      .post(`/api/checkouts/${initiatedOnly.body.id}/payment-abandoned`)
+      .expect(409);
+
+    // Header idempotency key validation (> 255 chars -> 400) and conflict precedence over missing product
+    await request(app.getHttpServer())
+      .post('/api/checkouts')
+      .set('Idempotency-Key', 'x'.repeat(256))
+      .send({
+        productId: p1.id,
+        quantity: 1,
+        deliveryPincode: '560001',
+        deliveryCity: 'Bengaluru',
+        deliveryState: 'Karnataka',
+      })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .post('/api/checkouts')
+      .set('Idempotency-Key', 'initiated-only-guards')
+      .send({
+        productId: missingId,
+        quantity: 1,
+        deliveryPincode: '560001',
+        deliveryCity: 'Bengaluru',
+        deliveryState: 'Karnataka',
+      })
+      .expect(409);
   });
 });
