@@ -107,6 +107,7 @@ export interface ProductAvailabilityLocationBreakdown {
   stock: number;
   reserved: number;
   available: number;
+  serviceZones: ServiceZoneResponse[];
 }
 
 export interface ProductAvailabilityResponse {
@@ -130,13 +131,19 @@ export const checkoutStatusValues = [
 ] as const;
 export type CheckoutStatus = (typeof checkoutStatusValues)[number];
 
+export const idempotencyKeySchema = z
+  .string()
+  .trim()
+  .min(1, 'Idempotency key is required')
+  .max(255, 'Idempotency key must be at most 255 characters');
+
 export const createCheckoutSchema = z.strictObject({
   productId: z.uuid(),
   quantity: z.number().int().positive(),
   deliveryPincode: z.string().trim().min(1, 'Delivery pincode is required').max(20),
   deliveryCity: z.string().trim().min(1, 'Delivery city is required').max(100),
   deliveryState: z.string().trim().min(1, 'Delivery state is required').max(100),
-  idempotencyKey: z.string().trim().min(1).max(255).optional(),
+  idempotencyKey: idempotencyKeySchema.optional(),
 });
 export type CreateCheckoutInput = z.infer<typeof createCheckoutSchema>;
 
@@ -172,3 +179,14 @@ export interface HealthResponse {
   status: 'ok' | 'error';
   database: 'up' | 'down';
 }
+
+// Realtime Domain Events (SSE)
+export const domainEventTypes = ['catalog.changed', 'inventory.changed', 'checkout.changed'] as const;
+export type DomainEventType = (typeof domainEventTypes)[number];
+
+export interface DomainEvent {
+  type: DomainEventType;
+  timestamp: string;
+}
+
+export const SSE_CONNECTED_EVENT = 'connected' as const;
