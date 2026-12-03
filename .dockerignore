@@ -1,0 +1,16 @@
+node_modules/
+dist/
+build/
+coverage/
+.turbo/
+.env
+.env.*
+!.env.example
+.git/
+.idea/
+.vscode/
+*.log
+*.tsbuildinfo
+apps/web/node_modules/
+apps/api/node_modules/
+packages/contracts/node_modules/
