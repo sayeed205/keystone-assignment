@@ -1,7 +1,6 @@
 import { createFileRoute, Link } from '@tanstack/react-router';
-import { ArrowRight, RefreshCw } from 'lucide-react';
+import { ArrowRight, RefreshCw, Sparkles } from 'lucide-react';
 import { useState } from 'react';
-import { CheckoutStatusBadge } from '@/components/status-badge';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -21,15 +20,14 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import {
-  checkoutsQueryOptions,
   inventoryQueryOptions,
   locationsQueryOptions,
   productsQueryOptions,
   useAvailabilityQuery,
-  useCheckoutsQuery,
   useInventoryQuery,
   useLocationsQuery,
   useProductsQuery,
+  useSeedScenarioMutation,
 } from '@/lib/queries';
 
 export const Route = createFileRoute('/')({
@@ -38,7 +36,6 @@ export const Route = createFileRoute('/')({
       context.queryClient.ensureQueryData(productsQueryOptions()),
       context.queryClient.ensureQueryData(locationsQueryOptions()),
       context.queryClient.ensureQueryData(inventoryQueryOptions()),
-      context.queryClient.ensureQueryData(checkoutsQueryOptions()),
     ]),
   component: OverviewPage,
 });
@@ -47,12 +44,11 @@ function OverviewPage() {
   const productsQuery = useProductsQuery();
   const locationsQuery = useLocationsQuery();
   const inventoryQuery = useInventoryQuery();
-  const checkoutsQuery = useCheckoutsQuery();
+  const seedMutation = useSeedScenarioMutation();
 
   const products = productsQuery.data ?? [];
   const locations = locationsQuery.data ?? [];
   const inventory = inventoryQuery.data ?? [];
-  const checkouts = checkoutsQuery.data ?? [];
 
   const [selectedProductId, setSelectedProductId] = useState<string>('');
   const activeProductId = selectedProductId || products[0]?.id || '';
@@ -61,14 +57,17 @@ function OverviewPage() {
   const selectedProduct = products.find((p) => p.id === activeProductId);
   const locationMap = new Map(locations.map((l) => [l.id, l]));
 
+  const visibleInventory = activeProductId
+    ? inventory.filter((row) => row.productId === activeProductId)
+    : inventory;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Inventory &amp; Availability Overview</h1>
+          <h1 className="text-2xl font-bold tracking-tight">Stock overview</h1>
           <p className="text-sm text-muted-foreground">
-            Real-time invariants: <code className="font-mono">available = stock − reserved</code>{' '}
-            across active warehouse locations.
+            Live stock across active warehouses — available always equals on-hand minus reserved.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -78,207 +77,173 @@ function OverviewPage() {
             onClick={() => {
               void productsQuery.refetch();
               void inventoryQuery.refetch();
-              void checkoutsQuery.refetch();
               void availabilityQuery.refetch();
             }}
+            className="active:scale-[0.98]"
           >
             <RefreshCw className="mr-1.5 size-3.5" />
             Refresh
           </Button>
           <Link to="/checkouts">
-            <Button size="sm">
-              Simulate Checkout
+            <Button size="sm" className="active:scale-[0.98]">
+              New checkout
               <ArrowRight className="ml-1.5 size-3.5" />
             </Button>
           </Link>
         </div>
       </div>
 
-      {/* Product Availability Summary */}
-      <Card>
-        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <CardTitle>Product Availability</CardTitle>
-            <CardDescription>Aggregated totals across active warehouse locations</CardDescription>
-          </div>
-          <div className="w-full sm:w-72">
-            <Select
-              value={activeProductId}
-              onValueChange={(value) => {
-                if (value) setSelectedProductId(value);
-              }}
-            >
-              <SelectTrigger className="w-full">
-                <SelectValue>
-                  {selectedProduct
-                    ? `${selectedProduct.sku} — ${selectedProduct.name}`
-                    : 'Select a product'}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {products.map((product) => (
-                  <SelectItem key={product.id} value={product.id}>
-                    {product.sku} — {product.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </CardHeader>
-        <CardContent>
-          {products.length === 0 ? (
-            <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
-              No products yet. Click <strong>Seed Scenario</strong> in the top bar or create one in{' '}
-              <Link to="/catalog" className="underline">
-                Catalog &amp; Stock
+      {products.length === 0 ? (
+        <Card>
+          <CardContent className="flex flex-col items-center justify-center gap-3 py-12 text-center">
+            <div className="space-y-1">
+              <p className="text-base font-medium">No products or warehouses yet</p>
+              <p className="max-w-md text-sm text-muted-foreground">
+                Load a sample product with four warehouses (two priority delivery zones and two
+                fallback regions) or add your own in Inventory.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2 pt-1">
+              <Button
+                onClick={() => seedMutation.mutate()}
+                disabled={seedMutation.isPending}
+                className="active:scale-[0.98]"
+              >
+                <Sparkles className="mr-1.5 size-4" />
+                {seedMutation.isPending ? 'Loading…' : 'Load sample warehouses'}
+              </Button>
+              <Link to="/catalog">
+                <Button variant="outline">Add manually</Button>
               </Link>
-              .
             </div>
-          ) : (
-            <div className="grid gap-4 sm:grid-cols-3">
-              <div className="rounded-lg border bg-muted/30 p-4">
-                <div className="text-xs font-medium text-muted-foreground uppercase">Total Stock</div>
-                <div className="mt-1 text-3xl font-bold">
-                  {availabilityQuery.data?.totalStock ?? '—'}
+          </CardContent>
+        </Card>
+      ) : (
+        <>
+          <Card>
+            <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <CardTitle>Product availability</CardTitle>
+                <CardDescription>Combined stock across active warehouses</CardDescription>
+              </div>
+              <div className="w-full sm:w-72">
+                <Select
+                  value={activeProductId}
+                  onValueChange={(value) => {
+                    if (value) setSelectedProductId(value);
+                  }}
+                >
+                  <SelectTrigger className="w-full">
+                    <SelectValue>
+                      {selectedProduct
+                        ? `${selectedProduct.name} (${selectedProduct.sku})`
+                        : 'Select a product'}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {products.map((product) => (
+                      <SelectItem key={product.id} value={product.id}>
+                        {product.name} ({product.sku})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </CardHeader>
+            <CardContent>
+              <div className="grid divide-y rounded-xl border bg-muted/20 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+                <div className="px-5 py-4">
+                  <div className="text-xs font-medium text-muted-foreground">On hand</div>
+                  <div className="mt-1 text-3xl font-bold tabular-nums">
+                    {availabilityQuery.data?.totalStock ?? '—'}
+                  </div>
+                </div>
+                <div className="px-5 py-4">
+                  <div className="text-xs font-medium text-muted-foreground">Reserved</div>
+                  <div className="mt-1 text-3xl font-bold tabular-nums text-amber-600 dark:text-amber-400">
+                    {availabilityQuery.data?.totalReserved ?? '—'}
+                  </div>
+                </div>
+                <div className="px-5 py-4">
+                  <div className="text-xs font-medium text-muted-foreground">Available to sell</div>
+                  <div className="mt-1 text-3xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                    {availabilityQuery.data?.available ?? '—'}
+                  </div>
                 </div>
               </div>
-              <div className="rounded-lg border bg-muted/30 p-4">
-                <div className="text-xs font-medium text-muted-foreground uppercase">Reserved</div>
-                <div className="mt-1 text-3xl font-bold text-amber-600 dark:text-amber-400">
-                  {availabilityQuery.data?.totalReserved ?? '—'}
-                </div>
-              </div>
-              <div className="rounded-lg border bg-muted/30 p-4">
-                <div className="text-xs font-medium text-muted-foreground uppercase">Available</div>
-                <div className="mt-1 text-3xl font-bold text-emerald-600 dark:text-emerald-400">
-                  {availabilityQuery.data?.available ?? '—'}
-                </div>
-              </div>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+            </CardContent>
+          </Card>
 
-      {/* Location-Level Inventory Table */}
-      <Card>
-        <CardHeader>
-          <CardTitle>Location-Level Inventory</CardTitle>
-          <CardDescription>
-            Stock, reserved, and available counts per warehouse and product
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Location</TableHead>
-                <TableHead>City / State</TableHead>
-                <TableHead>Service Zones</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Product</TableHead>
-                <TableHead className="text-right">Stock</TableHead>
-                <TableHead className="text-right">Reserved</TableHead>
-                <TableHead className="text-right">Available</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {inventory.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={8} className="text-center text-muted-foreground">
-                    No inventory records found.
-                  </TableCell>
-                </TableRow>
-              ) : (
-                inventory.map((row) => {
-                  const zones = locationMap.get(row.locationId)?.serviceZones ?? [];
-                  return (
-                    <TableRow key={row.id}>
-                      <TableCell className="font-medium">{row.locationName}</TableCell>
-                      <TableCell>
-                        {row.city}, {row.state}
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">
-                        {zones.length > 0
-                          ? zones.map((z) => `${z.pincode} (p${z.priority})`).join(', ')
-                          : 'Fallback only'}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={row.isActive ? 'secondary' : 'outline'}>
-                          {row.isActive ? 'Active' : 'Inactive'}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <span className="font-mono text-xs">{row.productSku}</span> —{' '}
-                        {row.productName}
-                      </TableCell>
-                      <TableCell className="text-right font-mono">{row.stock}</TableCell>
-                      <TableCell className="text-right font-mono">{row.reserved}</TableCell>
-                      <TableCell className="text-right font-mono font-semibold">
-                        {row.available}
+          <Card>
+            <CardHeader>
+              <CardTitle>Warehouses holding this product</CardTitle>
+              <CardDescription>
+                Orders pick the lowest-priority matching pincode first, then fall back by city and
+                state.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Warehouse</TableHead>
+                    <TableHead>City / State</TableHead>
+                    <TableHead>Delivery zones</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead className="text-right">On hand</TableHead>
+                    <TableHead className="text-right">Reserved</TableHead>
+                    <TableHead className="text-right">Available</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {visibleInventory.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
+                        No stock added for this product yet. Add stock in{' '}
+                        <Link to="/catalog" className="underline">
+                          Inventory
+                        </Link>
+                        .
                       </TableCell>
                     </TableRow>
-                  );
-                })
-              )}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
-
-      {/* Recent Checkouts Snapshot */}
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between">
-          <div>
-            <CardTitle>Recent Checkouts</CardTitle>
-            <CardDescription>Latest reservation &amp; payment outcomes</CardDescription>
-          </div>
-          <Link to="/checkouts">
-            <Button variant="outline" size="sm">
-              Manage Checkouts
-            </Button>
-          </Link>
-        </CardHeader>
-        <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Checkout ID</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Qty</TableHead>
-                <TableHead>Delivery</TableHead>
-                <TableHead>Assigned Location</TableHead>
-                <TableHead>Idempotency Key</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {checkouts.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={6} className="text-center text-muted-foreground">
-                    No checkouts yet.
-                  </TableCell>
-                </TableRow>
-              ) : (
-                checkouts.slice(0, 8).map((c) => (
-                  <TableRow key={c.id}>
-                    <TableCell className="font-mono text-xs">{c.id.slice(0, 8)}…</TableCell>
-                    <TableCell>
-                      <CheckoutStatusBadge status={c.status} />
-                    </TableCell>
-                    <TableCell className="font-mono">{c.quantity}</TableCell>
-                    <TableCell>
-                      {c.deliveryPincode} ({c.deliveryCity}, {c.deliveryState})
-                    </TableCell>
-                    <TableCell>
-                      {c.locationId ? (locationMap.get(c.locationId)?.name ?? c.locationId) : '—'}
-                    </TableCell>
-                    <TableCell className="font-mono text-xs">{c.idempotencyKey}</TableCell>
-                  </TableRow>
-                ))
-              )}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
+                  ) : (
+                    visibleInventory.map((row) => {
+                      const zones = locationMap.get(row.locationId)?.serviceZones ?? [];
+                      return (
+                        <TableRow key={row.id}>
+                          <TableCell className="font-medium">{row.locationName}</TableCell>
+                          <TableCell className="text-muted-foreground">
+                            {row.city}, {row.state}
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">
+                            {zones.length > 0
+                              ? zones.map((z) => `${z.pincode} (prio ${z.priority})`).join(', ')
+                              : 'Fallback only'}
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant={row.isActive ? 'secondary' : 'outline'}>
+                              {row.isActive ? 'Active' : 'Paused'}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-right font-mono tabular-nums">
+                            {row.stock}
+                          </TableCell>
+                          <TableCell className="text-right font-mono tabular-nums">
+                            {row.reserved}
+                          </TableCell>
+                          <TableCell className="text-right font-mono font-semibold tabular-nums">
+                            {row.available}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })
+                  )}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+        </>
+      )}
     </div>
   );
 }

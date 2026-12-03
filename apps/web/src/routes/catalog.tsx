@@ -30,6 +30,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   inventoryQueryOptions,
   locationsQueryOptions,
@@ -71,6 +72,7 @@ function CatalogPage() {
   const [productName, setProductName] = useState('');
   const [productErr, setProductErr] = useState<string | null>(null);
 
+  const [showNewWarehouse, setShowNewWarehouse] = useState(false);
   const [locName, setLocName] = useState('');
   const [locCity, setLocCity] = useState('');
   const [locState, setLocState] = useState('');
@@ -133,9 +135,10 @@ function CatalogPage() {
       setLocCity('');
       setLocState('');
       setZones([{ pincode: '', priority: '1' }]);
+      setShowNewWarehouse(false);
       setInvLocationId(created.id);
     } catch (err) {
-      setLocErr(err instanceof Error ? err.message : 'Failed to create location');
+      setLocErr(err instanceof Error ? err.message : 'Failed to create warehouse');
     }
   };
 
@@ -154,7 +157,7 @@ function CatalogPage() {
     try {
       await addInventory.mutateAsync(parsed.data);
     } catch (err) {
-      setInvErr(err instanceof Error ? err.message : 'Failed to add inventory');
+      setInvErr(err instanceof Error ? err.message : 'Failed to add stock');
     }
   };
 
@@ -164,348 +167,428 @@ function CatalogPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">Catalog, Locations &amp; Inventory</h1>
+        <h1 className="text-2xl font-bold tracking-tight">Inventory &amp; warehouses</h1>
         <p className="text-sm text-muted-foreground">
-          Forms validate locally against shared <code className="font-mono">@keystone/contracts</code>{' '}
-          Zod schemas before hitting NestJS.
+          Add stock, configure warehouse service zones, or register products.
         </p>
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-3">
-        {/* Create Product */}
-        <Card>
-          <CardHeader>
-            <CardTitle>Create Product</CardTitle>
-            <CardDescription>Unique SKU + display name</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={handleCreateProduct} className="space-y-4">
-              {productErr && (
-                <Alert variant="destructive">
-                  <AlertDescription>{productErr}</AlertDescription>
-                </Alert>
-              )}
-              <div className="space-y-1.5">
-                <Label htmlFor="sku">SKU</Label>
-                <Input
-                  id="sku"
-                  value={sku}
-                  onChange={(e) => setSku(e.target.value)}
-                  placeholder="KEYSTONE-001"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="prod-name">Product Name</Label>
-                <Input
-                  id="prod-name"
-                  value={productName}
-                  onChange={(e) => setProductName(e.target.value)}
-                  placeholder="Mechanical Keyboard"
-                />
-              </div>
-              <Button type="submit" className="w-full" disabled={createProduct.isPending}>
-                {createProduct.isPending ? 'Creating...' : 'Create Product'}
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
+      <Tabs defaultValue="stock" className="space-y-4">
+        <TabsList>
+          <TabsTrigger value="stock">Stock ({inventory.length})</TabsTrigger>
+          <TabsTrigger value="warehouses">Warehouses ({locations.length})</TabsTrigger>
+          <TabsTrigger value="products">Products ({products.length})</TabsTrigger>
+        </TabsList>
 
-        {/* Create Location */}
-        <Card>
-          <CardHeader>
-            <CardTitle>Create Warehouse Location</CardTitle>
-            <CardDescription>City/state fallback metadata + service zones</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={handleCreateLocation} className="space-y-3">
-              {locErr && (
-                <Alert variant="destructive">
-                  <AlertDescription>{locErr}</AlertDescription>
-                </Alert>
-              )}
-              <div className="space-y-1.5">
-                <Label htmlFor="loc-name">Name</Label>
-                <Input
-                  id="loc-name"
-                  value={locName}
-                  onChange={(e) => setLocName(e.target.value)}
-                  placeholder="BLR Central Hub"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="loc-city">City</Label>
-                  <Input
-                    id="loc-city"
-                    value={locCity}
-                    onChange={(e) => setLocCity(e.target.value)}
-                    placeholder="Bengaluru"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="loc-state">State</Label>
-                  <Input
-                    id="loc-state"
-                    value={locState}
-                    onChange={(e) => setLocState(e.target.value)}
-                    placeholder="Karnataka"
-                  />
-                </div>
-              </div>
-              <div className="flex items-center justify-between rounded-md border px-3 py-2">
-                <Label htmlFor="loc-active" className="cursor-pointer">
-                  Active for fulfillment
-                </Label>
-                <Switch
-                  id="loc-active"
-                  checked={locActive}
-                  onCheckedChange={(checked) => setLocActive(Boolean(checked))}
-                />
-              </div>
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <Label>Service Zones (lowest priority wins)</Label>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => setZones((prev) => [...prev, { pincode: '', priority: '1' }])}
-                  >
-                    <Plus className="mr-1 size-3" />
-                    Add Zone
-                  </Button>
-                </div>
-                {zones.map((zone, idx) => (
-                  <div key={idx} className="flex items-center gap-2">
-                    <Input
-                      placeholder="Pincode"
-                      value={zone.pincode}
-                      onChange={(e) =>
-                        setZones((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, pincode: e.target.value } : item,
-                          ),
-                        )
-                      }
-                    />
-                    <Input
-                      type="number"
-                      min={0}
-                      className="w-24"
-                      placeholder="Priority"
-                      value={zone.priority}
-                      onChange={(e) =>
-                        setZones((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, priority: e.target.value } : item,
-                          ),
-                        )
-                      }
-                    />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      onClick={() => setZones((prev) => prev.filter((_, i) => i !== idx))}
+        {/* Tab 1: Restock & Stock Ledger */}
+        <TabsContent value="stock" className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle>Add stock to a warehouse</CardTitle>
+              <CardDescription>Increases on-hand quantity at the selected location.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <form onSubmit={handleAddInventory} className="space-y-3">
+                {invErr && (
+                  <Alert variant="destructive">
+                    <AlertDescription>{invErr}</AlertDescription>
+                  </Alert>
+                )}
+                <div className="grid gap-3 sm:grid-cols-12 sm:items-end">
+                  <div className="space-y-1.5 sm:col-span-4">
+                    <Label>Product</Label>
+                    <Select
+                      value={activeInvProductId}
+                      onValueChange={(v) => {
+                        if (v) setInvProductId(v);
+                      }}
                     >
-                      <Trash2 className="size-3.5" />
+                      <SelectTrigger className="w-full">
+                        <SelectValue>
+                          {selectedInvProduct ? selectedInvProduct.name : 'Select product'}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        {products.map((p) => (
+                          <SelectItem key={p.id} value={p.id}>
+                            {p.name} ({p.sku})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-1.5 sm:col-span-4">
+                    <Label>Warehouse</Label>
+                    <Select
+                      value={activeInvLocationId}
+                      onValueChange={(v) => {
+                        if (v) setInvLocationId(v);
+                      }}
+                    >
+                      <SelectTrigger className="w-full">
+                        <SelectValue>
+                          {selectedInvLocation
+                            ? `${selectedInvLocation.name} (${selectedInvLocation.city})`
+                            : 'Select warehouse'}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        {locations.map((l) => (
+                          <SelectItem key={l.id} value={l.id}>
+                            {l.name} ({l.city})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <Label htmlFor="inv-qty">Quantity</Label>
+                    <Input
+                      id="inv-qty"
+                      type="number"
+                      min={1}
+                      value={invQty}
+                      onChange={(e) => setInvQty(e.target.value)}
+                      className="tabular-nums"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <Button
+                      type="submit"
+                      className="w-full active:scale-[0.98]"
+                      disabled={addInventory.isPending || !activeInvProductId || !activeInvLocationId}
+                    >
+                      {addInventory.isPending ? 'Adding…' : 'Add stock'}
                     </Button>
                   </div>
-                ))}
-              </div>
-              <Button type="submit" className="w-full" disabled={createLocation.isPending}>
-                {createLocation.isPending ? 'Creating...' : 'Create Location'}
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
+                </div>
+              </form>
+            </CardContent>
+          </Card>
 
-        {/* Add Inventory */}
-        <Card>
-          <CardHeader>
-            <CardTitle>Add Inventory</CardTitle>
-            <CardDescription>Increment stock for a product at a location</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={handleAddInventory} className="space-y-4">
-              {invErr && (
-                <Alert variant="destructive">
-                  <AlertDescription>{invErr}</AlertDescription>
-                </Alert>
-              )}
-              <div className="space-y-1.5">
-                <Label>Product</Label>
-                <Select
-                  value={activeInvProductId}
-                  onValueChange={(v) => {
-                    if (v) setInvProductId(v);
-                  }}
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue>
-                      {selectedInvProduct
-                        ? `${selectedInvProduct.sku} — ${selectedInvProduct.name}`
-                        : 'Select product'}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    {products.map((p) => (
-                      <SelectItem key={p.id} value={p.id}>
-                        {p.sku} — {p.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-1.5">
-                <Label>Location</Label>
-                <Select
-                  value={activeInvLocationId}
-                  onValueChange={(v) => {
-                    if (v) setInvLocationId(v);
-                  }}
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue>
-                      {selectedInvLocation
-                        ? `${selectedInvLocation.name} (${selectedInvLocation.city})`
-                        : 'Select location'}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    {locations.map((l) => (
-                      <SelectItem key={l.id} value={l.id}>
-                        {l.name} ({l.city})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="inv-qty">Quantity to Add</Label>
-                <Input
-                  id="inv-qty"
-                  type="number"
-                  min={1}
-                  value={invQty}
-                  onChange={(e) => setInvQty(e.target.value)}
-                />
-              </div>
-              <Button
-                type="submit"
-                className="w-full"
-                disabled={addInventory.isPending || !activeInvProductId || !activeInvLocationId}
-              >
-                {addInventory.isPending ? 'Adding...' : 'Add Stock'}
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
-      </div>
+          <Card>
+            <CardHeader>
+              <CardTitle>Stock by warehouse</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Warehouse</TableHead>
+                    <TableHead>Product</TableHead>
+                    <TableHead className="text-right">On hand</TableHead>
+                    <TableHead className="text-right">Reserved</TableHead>
+                    <TableHead className="text-right">Available</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {inventory.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
+                        No stock recorded yet.
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    inventory.map((row) => (
+                      <TableRow key={row.id}>
+                        <TableCell className="font-medium">{row.locationName}</TableCell>
+                        <TableCell>
+                          {row.productName}{' '}
+                          <span className="text-xs text-muted-foreground">({row.productSku})</span>
+                        </TableCell>
+                        <TableCell className="text-right font-mono tabular-nums">
+                          {row.stock}
+                        </TableCell>
+                        <TableCell className="text-right font-mono tabular-nums">
+                          {row.reserved}
+                        </TableCell>
+                        <TableCell className="text-right font-mono font-semibold tabular-nums">
+                          {row.available}
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+        </TabsContent>
 
-      {/* Locations Table with Active Toggle */}
-      <Card>
-        <CardHeader>
-          <CardTitle>Warehouse Locations</CardTitle>
-          <CardDescription>Toggle active status to test fallback routing</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Name</TableHead>
-                <TableHead>City / State</TableHead>
-                <TableHead>Service Zones</TableHead>
-                <TableHead>Active</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {locations.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={4} className="text-center text-muted-foreground">
-                    No locations created yet.
-                  </TableCell>
-                </TableRow>
-              ) : (
-                locations.map((loc) => (
-                  <TableRow key={loc.id}>
-                    <TableCell className="font-medium">{loc.name}</TableCell>
-                    <TableCell>
-                      {loc.city}, {loc.state}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex flex-wrap gap-1">
-                        {loc.serviceZones.length === 0 ? (
-                          <span className="text-xs text-muted-foreground">None (fallback only)</span>
-                        ) : (
-                          loc.serviceZones.map((z) => (
-                            <Badge key={z.pincode} variant="outline" className="font-mono text-xs">
-                              {z.pincode}: p{z.priority}
-                            </Badge>
-                          ))
-                        )}
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <Switch
-                        checked={loc.isActive}
-                        disabled={toggleLocation.isPending}
-                        onCheckedChange={(checked) =>
-                          toggleLocation.mutate({ id: loc.id, isActive: Boolean(checked) })
-                        }
+        {/* Tab 2: Warehouses */}
+        <TabsContent value="warehouses" className="space-y-4">
+          <div className="flex items-center justify-between">
+            <p className="text-sm text-muted-foreground">
+              Pause a warehouse to test fallback routing to city, state, or other active locations.
+            </p>
+            <Button
+              size="sm"
+              variant={showNewWarehouse ? 'outline' : 'default'}
+              onClick={() => setShowNewWarehouse((prev) => !prev)}
+            >
+              {showNewWarehouse ? 'Cancel' : 'New warehouse'}
+            </Button>
+          </div>
+
+          {showNewWarehouse && (
+            <Card>
+              <CardHeader>
+                <CardTitle>New warehouse</CardTitle>
+                <CardDescription>
+                  Specify city and state for fallback matching, plus optional priority pincodes.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <form onSubmit={handleCreateLocation} className="space-y-4">
+                  {locErr && (
+                    <Alert variant="destructive">
+                      <AlertDescription>{locErr}</AlertDescription>
+                    </Alert>
+                  )}
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="loc-name">Warehouse name</Label>
+                      <Input
+                        id="loc-name"
+                        value={locName}
+                        onChange={(e) => setLocName(e.target.value)}
+                        placeholder="BLR Central Hub"
                       />
-                    </TableCell>
-                  </TableRow>
-                ))
-              )}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="loc-city">City</Label>
+                      <Input
+                        id="loc-city"
+                        value={locCity}
+                        onChange={(e) => setLocCity(e.target.value)}
+                        placeholder="Bengaluru"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="loc-state">State</Label>
+                      <Input
+                        id="loc-state"
+                        value={locState}
+                        onChange={(e) => setLocState(e.target.value)}
+                        placeholder="Karnataka"
+                      />
+                    </div>
+                  </div>
 
-      {/* Location Inventory Snapshot */}
-      <Card>
-        <CardHeader>
-          <CardTitle>Current Stock Ledger</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Location</TableHead>
-                <TableHead>Product</TableHead>
-                <TableHead className="text-right">Stock</TableHead>
-                <TableHead className="text-right">Reserved</TableHead>
-                <TableHead className="text-right">Available</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {inventory.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={5} className="text-center text-muted-foreground">
-                    No inventory entries yet.
-                  </TableCell>
-                </TableRow>
-              ) : (
-                inventory.map((row) => (
-                  <TableRow key={row.id}>
-                    <TableCell>{row.locationName}</TableCell>
-                    <TableCell>
-                      <span className="font-mono text-xs">{row.productSku}</span> —{' '}
-                      {row.productName}
-                    </TableCell>
-                    <TableCell className="text-right font-mono">{row.stock}</TableCell>
-                    <TableCell className="text-right font-mono">{row.reserved}</TableCell>
-                    <TableCell className="text-right font-mono font-semibold">
-                      {row.available}
-                    </TableCell>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <Label>Service zones (lower priority number is preferred)</Label>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => setZones((prev) => [...prev, { pincode: '', priority: '1' }])}
+                      >
+                        <Plus className="mr-1 size-3" />
+                        Add pincode
+                      </Button>
+                    </div>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {zones.map((zone, idx) => (
+                        <div key={idx} className="flex items-center gap-2">
+                          <Input
+                            placeholder="Pincode (e.g. 560001)"
+                            value={zone.pincode}
+                            onChange={(e) =>
+                              setZones((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, pincode: e.target.value } : item,
+                                ),
+                              )
+                            }
+                          />
+                          <Input
+                            type="number"
+                            min={0}
+                            className="w-24 tabular-nums"
+                            placeholder="Priority"
+                            value={zone.priority}
+                            onChange={(e) =>
+                              setZones((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, priority: e.target.value } : item,
+                                ),
+                              )
+                            }
+                          />
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            onClick={() => setZones((prev) => prev.filter((_, i) => i !== idx))}
+                          >
+                            <Trash2 className="size-3.5" />
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <div className="flex items-center gap-2.5">
+                      <Switch
+                        id="loc-active"
+                        checked={locActive}
+                        onCheckedChange={(checked) => setLocActive(Boolean(checked))}
+                      />
+                      <Label htmlFor="loc-active" className="cursor-pointer">
+                        Active for fulfillment
+                      </Label>
+                    </div>
+                    <Button type="submit" disabled={createLocation.isPending}>
+                      {createLocation.isPending ? 'Saving…' : 'Save warehouse'}
+                    </Button>
+                  </div>
+                </form>
+              </CardContent>
+            </Card>
+          )}
+
+          <Card>
+            <CardContent className="pt-6">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Warehouse</TableHead>
+                    <TableHead>City / State</TableHead>
+                    <TableHead>Service zones</TableHead>
+                    <TableHead className="text-right">Active</TableHead>
                   </TableRow>
-                ))
-              )}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
+                </TableHeader>
+                <TableBody>
+                  {locations.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={4} className="py-8 text-center text-muted-foreground">
+                        No warehouses created yet.
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    locations.map((loc) => (
+                      <TableRow key={loc.id}>
+                        <TableCell className="font-medium">{loc.name}</TableCell>
+                        <TableCell className="text-muted-foreground">
+                          {loc.city}, {loc.state}
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-wrap gap-1">
+                            {loc.serviceZones.length === 0 ? (
+                              <span className="text-xs text-muted-foreground">Fallback only</span>
+                            ) : (
+                              loc.serviceZones.map((z) => (
+                                <Badge
+                                  key={z.pincode}
+                                  variant="outline"
+                                  className="font-mono text-xs tabular-nums"
+                                >
+                                  {z.pincode} · prio {z.priority}
+                                </Badge>
+                              ))
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Switch
+                            checked={loc.isActive}
+                            disabled={toggleLocation.isPending}
+                            onCheckedChange={(checked) =>
+                              toggleLocation.mutate({ id: loc.id, isActive: Boolean(checked) })
+                            }
+                          />
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        {/* Tab 3: Products */}
+        <TabsContent value="products" className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle>New product</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <form onSubmit={handleCreateProduct} className="space-y-3">
+                {productErr && (
+                  <Alert variant="destructive">
+                    <AlertDescription>{productErr}</AlertDescription>
+                  </Alert>
+                )}
+                <div className="grid gap-3 sm:grid-cols-12 sm:items-end">
+                  <div className="space-y-1.5 sm:col-span-4">
+                    <Label htmlFor="sku">SKU</Label>
+                    <Input
+                      id="sku"
+                      value={sku}
+                      onChange={(e) => setSku(e.target.value)}
+                      placeholder="KEYSTONE-001"
+                    />
+                  </div>
+                  <div className="space-y-1.5 sm:col-span-6">
+                    <Label htmlFor="prod-name">Product name</Label>
+                    <Input
+                      id="prod-name"
+                      value={productName}
+                      onChange={(e) => setProductName(e.target.value)}
+                      placeholder="Mechanical Keyboard"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <Button type="submit" className="w-full" disabled={createProduct.isPending}>
+                      {createProduct.isPending ? 'Saving…' : 'Add product'}
+                    </Button>
+                  </div>
+                </div>
+              </form>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardContent className="pt-6">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Name</TableHead>
+                    <TableHead>SKU</TableHead>
+                    <TableHead className="text-right">Created</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {products.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={3} className="py-8 text-center text-muted-foreground">
+                        No products yet.
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    products.map((p) => (
+                      <TableRow key={p.id}>
+                        <TableCell className="font-medium">{p.name}</TableCell>
+                        <TableCell className="font-mono text-xs text-muted-foreground">
+                          {p.sku}
+                        </TableCell>
+                        <TableCell className="text-right text-xs text-muted-foreground tabular-nums">
+                          {new Date(p.createdAt).toLocaleDateString()}
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+        </TabsContent>
+      </Tabs>
 
       <ApiLogPanel />
     </div>

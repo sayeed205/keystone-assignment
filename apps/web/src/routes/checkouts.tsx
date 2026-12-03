@@ -1,6 +1,6 @@
 import { createCheckoutSchema } from '@keystone/contracts';
 import { createFileRoute } from '@tanstack/react-router';
-import { Copy, KeyRound, Play, RotateCcw, ShieldAlert } from 'lucide-react';
+import { ChevronDown, Copy, KeyRound, Play, RotateCcw, ShieldAlert } from 'lucide-react';
 import { type FormEvent, useEffect, useState } from 'react';
 import { ApiLogPanel } from '@/components/api-log-panel';
 import { CheckoutStatusBadge } from '@/components/status-badge';
@@ -49,15 +49,21 @@ export const Route = createFileRoute('/checkouts')({
 });
 
 function makeKey() {
-  return `idem-${crypto.randomUUID().slice(0, 8)}`;
+  return `order-${crypto.randomUUID().slice(0, 8)}`;
 }
 
 function formatCountdown(expiresAt: string | null, nowMs: number): string {
   if (!expiresAt) return '—';
   const diff = new Date(expiresAt).getTime() - nowMs;
-  if (diff <= 0) return 'Expired (pending sweep)';
+  if (diff <= 0) return 'Expired (pending release)';
   return `${Math.ceil(diff / 1000)}s left`;
 }
+
+const RETRY_PRESETS = [
+  { label: '10s', ms: 10_000 },
+  { label: '1m', ms: 60_000 },
+  { label: '15m', ms: 900_000 },
+];
 
 function CheckoutsPage() {
   const productsQuery = useProductsQuery();
@@ -73,6 +79,7 @@ function CheckoutsPage() {
   const locations = locationsQuery.data ?? [];
   const checkouts = checkoutsQuery.data ?? [];
   const locationMap = new Map(locations.map((l) => [l.id, l]));
+  const productMap = new Map(products.map((p) => [p.id, p]));
 
   const [productId, setProductId] = useState('');
   const [quantity, setQuantity] = useState('2');
@@ -80,7 +87,8 @@ function CheckoutsPage() {
   const [deliveryCity, setDeliveryCity] = useState('Bengaluru');
   const [deliveryState, setDeliveryState] = useState('Karnataka');
   const [idempotencyKey, setIdempotencyKey] = useState(makeKey);
-  const [retryWindowMs, setRetryWindowMs] = useState('10000');
+  const [showIdempotencyTools, setShowIdempotencyTools] = useState(false);
+  const [retryWindowMs, setRetryWindowMs] = useState(10_000);
 
   const [selectedCheckoutId, setSelectedCheckoutId] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -97,6 +105,7 @@ function CheckoutsPage() {
   const availabilityQuery = useAvailabilityQuery(activeProductId);
   const selectedProduct = products.find((p) => p.id === activeProductId);
   const selectedCheckout = checkouts.find((c) => c.id === activeCheckoutId);
+  const hasAbandoned = checkouts.some((c) => c.status === 'ABANDONED');
 
   const submitCheckout = async (qtyOverride?: number) => {
     setErrorMsg(null);
@@ -140,26 +149,29 @@ function CheckoutsPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Checkout &amp; Reservation Lifecycle</h1>
+          <h1 className="text-2xl font-bold tracking-tight">Checkouts</h1>
           <p className="text-sm text-muted-foreground">
-            Exercise idempotency keys, single-location reservation, payment state transitions, and
-            retry-window expiry.
+            Start an order, reserve stock at one warehouse, and test payment outcomes.
           </p>
         </div>
+
         {availabilityQuery.data && (
-          <div className="flex items-center gap-3 rounded-lg border bg-muted/30 px-3 py-2 text-xs">
-            <span>
-              Stock: <strong className="font-mono">{availabilityQuery.data.totalStock}</strong>
+          <div className="flex items-center gap-4 rounded-xl border bg-card px-4 py-2 text-xs">
+            <span className="text-muted-foreground">
+              On hand{' '}
+              <strong className="ml-1 font-mono text-foreground tabular-nums">
+                {availabilityQuery.data.totalStock}
+              </strong>
             </span>
-            <span>
-              Reserved:{' '}
-              <strong className="font-mono text-amber-600 dark:text-amber-400">
+            <span className="text-muted-foreground">
+              Reserved{' '}
+              <strong className="ml-1 font-mono text-amber-600 tabular-nums dark:text-amber-400">
                 {availabilityQuery.data.totalReserved}
               </strong>
             </span>
-            <span>
-              Available:{' '}
-              <strong className="font-mono text-emerald-600 dark:text-emerald-400">
+            <span className="text-muted-foreground">
+              Available{' '}
+              <strong className="ml-1 font-mono text-emerald-600 tabular-nums dark:text-emerald-400">
                 {availabilityQuery.data.available}
               </strong>
             </span>
@@ -173,289 +185,394 @@ function CheckoutsPage() {
         </Alert>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        {/* Start Checkout */}
-        <Card>
-          <CardHeader>
-            <CardTitle>1. Start Checkout (Idempotent)</CardTitle>
-            <CardDescription>
-              Creates checkout in <code className="font-mono">INITIATED</code> state without
-              reserving yet
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={handleStart} className="space-y-3">
-              <div className="grid gap-3 sm:grid-cols-3">
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label>Product</Label>
-                  <Select
-                    value={activeProductId}
-                    onValueChange={(v) => {
-                      if (v) setProductId(v);
-                    }}
+      <div className="grid gap-6 lg:grid-cols-12">
+        {/* Left: Start & Step-by-step Action Panel */}
+        <div className="space-y-6 lg:col-span-5">
+          <Card>
+            <CardHeader>
+              <CardTitle>New checkout</CardTitle>
+              <CardDescription>Creates a checkout ready to reserve stock.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <form onSubmit={handleStart} className="space-y-3">
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <Label>Product</Label>
+                    <Select
+                      value={activeProductId}
+                      onValueChange={(v) => {
+                        if (v) setProductId(v);
+                      }}
+                    >
+                      <SelectTrigger className="w-full">
+                        <SelectValue>
+                          {selectedProduct ? selectedProduct.name : 'Select product'}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        {products.map((p) => (
+                          <SelectItem key={p.id} value={p.id}>
+                            {p.name} ({p.sku})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="co-qty">Qty</Label>
+                    <Input
+                      id="co-qty"
+                      type="number"
+                      min={1}
+                      value={quantity}
+                      onChange={(e) => setQuantity(e.target.value)}
+                      className="tabular-nums"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="co-pin">Pincode</Label>
+                    <Input
+                      id="co-pin"
+                      value={deliveryPincode}
+                      onChange={(e) => setDeliveryPincode(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="co-city">City</Label>
+                    <Input
+                      id="co-city"
+                      value={deliveryCity}
+                      onChange={(e) => setDeliveryCity(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="co-state">State</Label>
+                    <Input
+                      id="co-state"
+                      value={deliveryState}
+                      onChange={(e) => setDeliveryState(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <Button
+                    type="submit"
+                    disabled={startCheckout.isPending || !activeProductId}
+                    className="active:scale-[0.98]"
                   >
-                    <SelectTrigger className="w-full">
-                      <SelectValue>
-                        {selectedProduct
-                          ? `${selectedProduct.sku} — ${selectedProduct.name}`
-                          : 'Select product'}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      {products.map((p) => (
-                        <SelectItem key={p.id} value={p.id}>
-                          {p.sku} — {p.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="co-qty">Quantity</Label>
-                  <Input
-                    id="co-qty"
-                    type="number"
-                    min={1}
-                    value={quantity}
-                    onChange={(e) => setQuantity(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div className="grid gap-3 sm:grid-cols-3">
-                <div className="space-y-1.5">
-                  <Label htmlFor="co-pin">Pincode</Label>
-                  <Input
-                    id="co-pin"
-                    value={deliveryPincode}
-                    onChange={(e) => setDeliveryPincode(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="co-city">City</Label>
-                  <Input
-                    id="co-city"
-                    value={deliveryCity}
-                    onChange={(e) => setDeliveryCity(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="co-state">State</Label>
-                  <Input
-                    id="co-state"
-                    value={deliveryState}
-                    onChange={(e) => setDeliveryState(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="co-idem">Idempotency-Key Header</Label>
-                <div className="flex gap-2">
-                  <Input
-                    id="co-idem"
-                    className="font-mono text-xs"
-                    value={idempotencyKey}
-                    onChange={(e) => setIdempotencyKey(e.target.value)}
-                  />
+                    <Play className="mr-1.5 size-3.5" />
+                    {startCheckout.isPending ? 'Starting…' : 'Start checkout'}
+                  </Button>
                   <Button
                     type="button"
-                    variant="outline"
+                    variant="ghost"
                     size="sm"
                     onClick={() => setIdempotencyKey(makeKey())}
+                    title="Generate a fresh idempotency key for a new order"
                   >
                     <KeyRound className="mr-1.5 size-3.5" />
-                    New Key
+                    Fresh key
                   </Button>
                 </div>
-              </div>
 
-              <div className="flex flex-wrap gap-2 pt-1">
-                <Button type="submit" disabled={startCheckout.isPending || !activeProductId}>
-                  <Play className="mr-1.5 size-3.5" />
-                  Start Checkout
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={startCheckout.isPending || !activeProductId}
-                  onClick={() => submitCheckout()}
-                >
-                  <Copy className="mr-1.5 size-3.5" />
-                  Replay Same Key
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={startCheckout.isPending || !activeProductId}
-                  onClick={() => submitCheckout(Number(quantity) + 1)}
-                >
-                  <ShieldAlert className="mr-1.5 size-3.5" />
-                  Test Mismatch (qty + 1)
-                </Button>
-              </div>
-            </form>
-          </CardContent>
-        </Card>
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowIdempotencyTools((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+                  >
+                    <ChevronDown
+                      className={`size-3.5 transition-transform duration-150 ${
+                        showIdempotencyTools ? 'rotate-180' : ''
+                      }`}
+                    />
+                    Idempotency &amp; retry testing
+                  </button>
 
-        {/* Reserve & Payment Outcome */}
-        <Card>
-          <CardHeader>
-            <CardTitle>2. Reserve &amp; Resolve Payment</CardTitle>
-            <CardDescription>
-              {selectedCheckout
-                ? `Selected: ${selectedCheckout.id.slice(0, 8)}… (${selectedCheckout.status})`
-                : 'Select or start a checkout below'}
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="flex flex-wrap gap-2">
-              <Button
-                disabled={!selectedCheckout || reserveCheckout.isPending}
-                onClick={() =>
-                  selectedCheckout &&
-                  handleAction(() => reserveCheckout.mutateAsync(selectedCheckout.id))
-                }
-              >
-                Reserve Inventory
-              </Button>
-              <Button
-                variant="outline"
-                disabled={expireCheckouts.isPending}
-                onClick={() => handleAction(() => expireCheckouts.mutateAsync())}
-              >
-                <RotateCcw className="mr-1.5 size-3.5" />
-                Expire Abandoned Now
-              </Button>
-            </div>
-
-            <div className="space-y-2 rounded-lg border bg-muted/30 p-3">
-              <div className="flex flex-wrap items-end gap-2">
-                <div className="w-40 space-y-1">
-                  <Label htmlFor="retry-ms" className="text-xs">
-                    Abandoned Retry Window (ms)
-                  </Label>
-                  <Input
-                    id="retry-ms"
-                    type="number"
-                    min={100}
-                    value={retryWindowMs}
-                    onChange={(e) => setRetryWindowMs(e.target.value)}
-                  />
+                  {showIdempotencyTools && (
+                    <div className="mt-2.5 space-y-2.5 rounded-lg border bg-muted/30 p-3">
+                      <div className="space-y-1">
+                        <Label htmlFor="co-idem" className="text-xs">
+                          Idempotency-Key
+                        </Label>
+                        <Input
+                          id="co-idem"
+                          className="font-mono text-xs"
+                          value={idempotencyKey}
+                          onChange={(e) => setIdempotencyKey(e.target.value)}
+                        />
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={startCheckout.isPending || !activeProductId}
+                          onClick={() => submitCheckout()}
+                        >
+                          <Copy className="mr-1.5 size-3.5" />
+                          Retry same key
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={startCheckout.isPending || !activeProductId}
+                          onClick={() => submitCheckout(Number(quantity) + 1)}
+                        >
+                          <ShieldAlert className="mr-1.5 size-3.5" />
+                          Test changed qty
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <Button
-                  variant="secondary"
-                  disabled={!selectedCheckout || paymentOutcome.isPending}
-                  onClick={() =>
-                    selectedCheckout &&
-                    handleAction(() =>
-                      paymentOutcome.mutateAsync({
-                        checkoutId: selectedCheckout.id,
-                        outcome: 'abandoned',
-                        retryWindowMs: Number(retryWindowMs) || 10_000,
-                      }),
-                    )
-                  }
-                >
-                  User-Dropped / Abandoned
-                </Button>
-              </div>
-              <div className="flex flex-wrap gap-2 pt-2">
-                <Button
-                  disabled={!selectedCheckout || paymentOutcome.isPending}
-                  onClick={() =>
-                    selectedCheckout &&
-                    handleAction(() =>
-                      paymentOutcome.mutateAsync({
-                        checkoutId: selectedCheckout.id,
-                        outcome: 'success',
-                      }),
-                    )
-                  }
-                >
-                  Mark Payment Success
-                </Button>
-                <Button
-                  variant="destructive"
-                  disabled={!selectedCheckout || paymentOutcome.isPending}
-                  onClick={() =>
-                    selectedCheckout &&
-                    handleAction(() =>
-                      paymentOutcome.mutateAsync({
-                        checkoutId: selectedCheckout.id,
-                        outcome: 'failure',
-                      }),
-                    )
-                  }
-                >
-                  Mark Payment Failed
-                </Button>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
+              </form>
+            </CardContent>
+          </Card>
 
-      {/* Checkouts Table */}
-      <Card>
-        <CardHeader>
-          <CardTitle>Checkouts</CardTitle>
-          <CardDescription>Click a row to select it for reservation or payment actions</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>ID</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Qty</TableHead>
-                <TableHead>Delivery Target</TableHead>
-                <TableHead>Reserved Location</TableHead>
-                <TableHead>Idempotency Key</TableHead>
-                <TableHead>Retry Window</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {checkouts.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={7} className="text-center text-muted-foreground">
-                    No checkouts yet.
-                  </TableCell>
-                </TableRow>
-              ) : (
-                checkouts.map((c) => {
-                  const isSelected = c.id === activeCheckoutId;
-                  return (
-                    <TableRow
-                      key={c.id}
-                      onClick={() => setSelectedCheckoutId(c.id)}
-                      className={`cursor-pointer ${isSelected ? 'bg-muted/70' : ''}`}
+          {selectedCheckout && (
+            <Card>
+              <CardHeader className="flex flex-row items-start justify-between gap-2">
+                <div>
+                  <CardTitle className="text-base">Selected order</CardTitle>
+                  <CardDescription className="mt-0.5">
+                    {productMap.get(selectedCheckout.productId)?.name ?? 'Product'} ·{' '}
+                    <span className="tabular-nums">{selectedCheckout.quantity} unit(s)</span> to{' '}
+                    {selectedCheckout.deliveryPincode}
+                  </CardDescription>
+                </div>
+                <CheckoutStatusBadge status={selectedCheckout.status} />
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {selectedCheckout.locationId && (
+                  <div className="rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+                    Assigned warehouse:{' '}
+                    <strong className="text-foreground">
+                      {locationMap.get(selectedCheckout.locationId)?.name ??
+                        selectedCheckout.locationId}
+                    </strong>
+                  </div>
+                )}
+
+                {selectedCheckout.status === 'INITIATED' && (
+                  <div className="space-y-3">
+                    <p className="text-sm text-muted-foreground">
+                      Stock is not reserved yet. Reserve stock from the best matching warehouse
+                      before completing payment.
+                    </p>
+                    <Button
+                      className="w-full active:scale-[0.98]"
+                      disabled={reserveCheckout.isPending}
+                      onClick={() =>
+                        handleAction(() => reserveCheckout.mutateAsync(selectedCheckout.id))
+                      }
                     >
-                      <TableCell className="font-mono text-xs">{c.id.slice(0, 8)}…</TableCell>
-                      <TableCell>
-                        <CheckoutStatusBadge status={c.status} />
-                      </TableCell>
-                      <TableCell className="font-mono">{c.quantity}</TableCell>
-                      <TableCell>
-                        {c.deliveryPincode} ({c.deliveryCity}, {c.deliveryState})
-                      </TableCell>
-                      <TableCell>
-                        {c.locationId ? (locationMap.get(c.locationId)?.name ?? c.locationId) : '—'}
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">{c.idempotencyKey}</TableCell>
-                      <TableCell className="font-mono text-xs">
-                        {c.status === 'ABANDONED' ? formatCountdown(c.expiresAt, nowMs) : '—'}
+                      {reserveCheckout.isPending ? 'Reserving…' : 'Reserve stock'}
+                    </Button>
+                  </div>
+                )}
+
+                {(selectedCheckout.status === 'RESERVED' ||
+                  selectedCheckout.status === 'ABANDONED') && (
+                  <div className="space-y-3">
+                    {selectedCheckout.status === 'ABANDONED' && (
+                      <div className="flex items-center justify-between rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
+                        <span>Retry window</span>
+                        <strong className="font-mono tabular-nums">
+                          {formatCountdown(selectedCheckout.expiresAt, nowMs)}
+                        </strong>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        className="flex-1 active:scale-[0.98]"
+                        disabled={paymentOutcome.isPending}
+                        onClick={() =>
+                          handleAction(() =>
+                            paymentOutcome.mutateAsync({
+                              checkoutId: selectedCheckout.id,
+                              outcome: 'success',
+                            }),
+                          )
+                        }
+                      >
+                        {selectedCheckout.status === 'ABANDONED'
+                          ? 'Retry & complete payment'
+                          : 'Complete payment'}
+                      </Button>
+                      <Button
+                        variant="destructive"
+                        disabled={paymentOutcome.isPending}
+                        onClick={() =>
+                          handleAction(() =>
+                            paymentOutcome.mutateAsync({
+                              checkoutId: selectedCheckout.id,
+                              outcome: 'failure',
+                            }),
+                          )
+                        }
+                      >
+                        Fail payment
+                      </Button>
+                    </div>
+
+                    {selectedCheckout.status === 'RESERVED' ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 p-2.5">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs text-muted-foreground">Drop window:</span>
+                          {RETRY_PRESETS.map((preset) => (
+                            <button
+                              key={preset.ms}
+                              type="button"
+                              onClick={() => setRetryWindowMs(preset.ms)}
+                              className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                                retryWindowMs === preset.ms
+                                  ? 'bg-primary text-primary-foreground'
+                                  : 'bg-background text-muted-foreground hover:text-foreground'
+                              }`}
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={paymentOutcome.isPending}
+                          onClick={() =>
+                            handleAction(() =>
+                              paymentOutcome.mutateAsync({
+                                checkoutId: selectedCheckout.id,
+                                outcome: 'abandoned',
+                                retryWindowMs,
+                              }),
+                            )
+                          }
+                        >
+                          Drop payment
+                        </Button>
+                      </div>
+                    ) : (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="w-full"
+                        disabled={expireCheckouts.isPending}
+                        onClick={() => handleAction(() => expireCheckouts.mutateAsync())}
+                      >
+                        <RotateCcw className="mr-1.5 size-3.5" />
+                        Expire due checkouts now
+                      </Button>
+                    )}
+                  </div>
+                )}
+
+                {selectedCheckout.status === 'SUCCEEDED' && (
+                  <p className="text-sm text-muted-foreground">
+                    Payment completed — reserved units were deducted from on-hand stock.
+                  </p>
+                )}
+                {selectedCheckout.status === 'FAILED' && (
+                  <p className="text-sm text-muted-foreground">
+                    Payment failed — reserved stock was released immediately.
+                  </p>
+                )}
+                {selectedCheckout.status === 'EXPIRED' && (
+                  <p className="text-sm text-muted-foreground">
+                    Retry window expired — reserved stock was released back to available.
+                  </p>
+                )}
+              </CardContent>
+            </Card>
+          )}
+        </div>
+
+        {/* Right: Orders Table + Collapsed API Activity */}
+        <div className="space-y-6 lg:col-span-7">
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between gap-2">
+              <div>
+                <CardTitle>Orders</CardTitle>
+                <CardDescription>Select a row to reserve stock or resolve payment.</CardDescription>
+              </div>
+              {hasAbandoned && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={expireCheckouts.isPending}
+                  onClick={() => handleAction(() => expireCheckouts.mutateAsync())}
+                >
+                  <RotateCcw className="mr-1.5 size-3.5" />
+                  Expire due
+                </Button>
+              )}
+            </CardHeader>
+            <CardContent>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Status</TableHead>
+                    <TableHead>Product</TableHead>
+                    <TableHead className="text-right">Qty</TableHead>
+                    <TableHead>Destination</TableHead>
+                    <TableHead>Warehouse</TableHead>
+                    <TableHead className="text-right">Timer</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {checkouts.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={6} className="py-10 text-center text-muted-foreground">
+                        No checkouts yet. Start one on the left.
                       </TableCell>
                     </TableRow>
-                  );
-                })
-              )}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
+                  ) : (
+                    checkouts.map((c) => {
+                      const isSelected = c.id === activeCheckoutId;
+                      return (
+                        <TableRow
+                          key={c.id}
+                          onClick={() => setSelectedCheckoutId(c.id)}
+                          className={`cursor-pointer transition-colors ${
+                            isSelected ? 'bg-muted/80' : ''
+                          }`}
+                        >
+                          <TableCell>
+                            <CheckoutStatusBadge status={c.status} />
+                          </TableCell>
+                          <TableCell className="font-medium">
+                            {productMap.get(c.productId)?.name ?? `${c.productId.slice(0, 8)}…`}
+                          </TableCell>
+                          <TableCell className="text-right font-mono tabular-nums">
+                            {c.quantity}
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">
+                            {c.deliveryPincode} · {c.deliveryCity}
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            {c.locationId ? (locationMap.get(c.locationId)?.name ?? '—') : '—'}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
+                            {c.status === 'ABANDONED' ? formatCountdown(c.expiresAt, nowMs) : '—'}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })
+                  )}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
 
-      <ApiLogPanel />
+          <ApiLogPanel />
+        </div>
+      </div>
     </div>
   );
 }
