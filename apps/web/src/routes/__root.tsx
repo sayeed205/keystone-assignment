@@ -7,8 +7,7 @@ import { Boxes, Sparkles } from 'lucide-react';
 import { useState } from 'react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { useHealthQuery, useSeedScenarioMutation } from '@/lib/queries';
-import { useRealtimeEvents } from '@/lib/use-realtime-events';
+import { useHealthQuery, useRealtimeEvents, useSeedScenarioMutation } from '@/lib/queries';
 
 export interface RouterContext {
   queryClient: QueryClient;
@@ -22,12 +21,22 @@ function RootLayout() {
   const health = useHealthQuery();
   const streamStatus = useRealtimeEvents();
   const seedMutation = useSeedScenarioMutation();
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ kind: 'info' | 'error'; message: string } | null>(null);
 
   const handleSeed = async () => {
     setNotice(null);
-    const product = await seedMutation.mutateAsync();
-    setNotice(`Loaded sample product "${product.name}" with 4 warehouse locations.`);
+    try {
+      const product = await seedMutation.mutateAsync();
+      setNotice({
+        kind: 'info',
+        message: `Loaded sample product "${product.name}" with 4 warehouse locations.`,
+      });
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        message: err instanceof Error ? err.message : 'Failed to load sample warehouses',
+      });
+    }
   };
 
   const navLinkClass =
@@ -94,8 +103,8 @@ function RootLayout() {
 
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
         {notice && (
-          <Alert>
-            <AlertDescription>{notice}</AlertDescription>
+          <Alert variant={notice.kind === 'error' ? 'destructive' : 'default'}>
+            <AlertDescription>{notice.message}</AlertDescription>
           </Alert>
         )}
         <Outlet />

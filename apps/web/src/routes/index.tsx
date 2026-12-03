@@ -20,46 +20,28 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import {
-  inventoryQueryOptions,
-  locationsQueryOptions,
   productsQueryOptions,
   useAvailabilityQuery,
-  useInventoryQuery,
-  useLocationsQuery,
   useProductsQuery,
   useSeedScenarioMutation,
 } from '@/lib/queries';
 
 export const Route = createFileRoute('/')({
-  loader: ({ context }) =>
-    Promise.all([
-      context.queryClient.ensureQueryData(productsQueryOptions()),
-      context.queryClient.ensureQueryData(locationsQueryOptions()),
-      context.queryClient.ensureQueryData(inventoryQueryOptions()),
-    ]),
+  loader: ({ context }) => context.queryClient.ensureQueryData(productsQueryOptions()),
   component: OverviewPage,
 });
 
 function OverviewPage() {
   const productsQuery = useProductsQuery();
-  const locationsQuery = useLocationsQuery();
-  const inventoryQuery = useInventoryQuery();
   const seedMutation = useSeedScenarioMutation();
 
   const products = productsQuery.data ?? [];
-  const locations = locationsQuery.data ?? [];
-  const inventory = inventoryQuery.data ?? [];
-
   const [selectedProductId, setSelectedProductId] = useState<string>('');
   const activeProductId = selectedProductId || products[0]?.id || '';
 
   const availabilityQuery = useAvailabilityQuery(activeProductId);
   const selectedProduct = products.find((p) => p.id === activeProductId);
-  const locationMap = new Map(locations.map((l) => [l.id, l]));
-
-  const visibleInventory = activeProductId
-    ? inventory.filter((row) => row.productId === activeProductId)
-    : inventory;
+  const locationBreakdown = availabilityQuery.data?.locations ?? [];
 
   return (
     <div className="space-y-6">
@@ -76,7 +58,6 @@ function OverviewPage() {
             size="sm"
             onClick={() => {
               void productsQuery.refetch();
-              void inventoryQuery.refetch();
               void availabilityQuery.refetch();
             }}
             className="active:scale-[0.98]"
@@ -196,7 +177,7 @@ function OverviewPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {visibleInventory.length === 0 ? (
+                  {locationBreakdown.length === 0 ? (
                     <TableRow>
                       <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
                         No stock added for this product yet. Add stock in{' '}
@@ -207,36 +188,35 @@ function OverviewPage() {
                       </TableCell>
                     </TableRow>
                   ) : (
-                    visibleInventory.map((row) => {
-                      const zones = locationMap.get(row.locationId)?.serviceZones ?? [];
-                      return (
-                        <TableRow key={row.id}>
-                          <TableCell className="font-medium">{row.locationName}</TableCell>
-                          <TableCell className="text-muted-foreground">
-                            {row.city}, {row.state}
-                          </TableCell>
-                          <TableCell className="text-xs text-muted-foreground">
-                            {zones.length > 0
-                              ? zones.map((z) => `${z.pincode} (prio ${z.priority})`).join(', ')
-                              : 'Fallback only'}
-                          </TableCell>
-                          <TableCell>
-                            <Badge variant={row.isActive ? 'secondary' : 'outline'}>
-                              {row.isActive ? 'Active' : 'Paused'}
-                            </Badge>
-                          </TableCell>
-                          <TableCell className="text-right font-mono tabular-nums">
-                            {row.stock}
-                          </TableCell>
-                          <TableCell className="text-right font-mono tabular-nums">
-                            {row.reserved}
-                          </TableCell>
-                          <TableCell className="text-right font-mono font-semibold tabular-nums">
-                            {row.available}
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })
+                    locationBreakdown.map((row) => (
+                      <TableRow key={row.locationId}>
+                        <TableCell className="font-medium">{row.locationName}</TableCell>
+                        <TableCell className="text-muted-foreground">
+                          {row.city}, {row.state}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {row.serviceZones.length > 0
+                            ? row.serviceZones
+                                .map((z) => `${z.pincode} (prio ${z.priority})`)
+                                .join(', ')
+                            : 'Fallback only'}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={row.isActive ? 'secondary' : 'outline'}>
+                            {row.isActive ? 'Active' : 'Paused'}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-right font-mono tabular-nums">
+                          {row.stock}
+                        </TableCell>
+                        <TableCell className="text-right font-mono tabular-nums">
+                          {row.reserved}
+                        </TableCell>
+                        <TableCell className="text-right font-mono font-semibold tabular-nums">
+                          {row.available}
+                        </TableCell>
+                      </TableRow>
+                    ))
                   )}
                 </TableBody>
               </Table>

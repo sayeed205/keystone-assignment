@@ -1,21 +1,98 @@
-import type {
-  AbandonCheckoutInput,
-  AddInventoryInput,
-  CreateCheckoutInput,
-  CreateLocationInput,
-  CreateProductInput,
+import {
+  type AbandonCheckoutInput,
+  type AddInventoryInput,
+  type CreateCheckoutInput,
+  type CreateLocationInput,
+  type CreateProductInput,
+  type DomainEventType,
+  SSE_CONNECTED_EVENT,
+  domainEventTypes,
 } from '@keystone/contracts';
-import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  type QueryClient,
+  queryOptions,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
+
+export type StreamStatus = 'connecting' | 'connected' | 'reconnecting';
 
 export const queryKeys = {
   health: ['health'] as const,
   products: ['products'] as const,
   locations: ['locations'] as const,
   inventory: ['inventory'] as const,
-  availability: (productId: string) => ['products', productId, 'availability'] as const,
+  availabilityRoot: ['availability'] as const,
+  availability: (productId: string) => ['availability', productId] as const,
   checkouts: ['checkouts'] as const,
 };
+
+let realtimeConnected = false;
+
+function invalidateForDomainEvent(queryClient: QueryClient, type: DomainEventType) {
+  switch (type) {
+    case 'catalog.changed':
+      void queryClient.invalidateQueries({ queryKey: queryKeys.products });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.locations });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.inventory });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.availabilityRoot });
+      break;
+    case 'inventory.changed':
+      void queryClient.invalidateQueries({ queryKey: queryKeys.inventory });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.availabilityRoot });
+      break;
+    case 'checkout.changed':
+      void queryClient.invalidateQueries({ queryKey: queryKeys.checkouts });
+      break;
+  }
+}
+
+export function useRealtimeEvents(): StreamStatus {
+  const queryClient = useQueryClient();
+  const [status, setStatus] = useState<StreamStatus>('connecting');
+  const hadDisconnectRef = useRef(false);
+
+  useEffect(() => {
+    const source = new EventSource('/api/events');
+
+    source.addEventListener(SSE_CONNECTED_EVENT, () => {
+      realtimeConnected = true;
+      setStatus('connected');
+      if (hadDisconnectRef.current) {
+        hadDisconnectRef.current = false;
+        for (const eventType of domainEventTypes) {
+          invalidateForDomainEvent(queryClient, eventType);
+        }
+        void queryClient.invalidateQueries({ queryKey: queryKeys.health });
+      }
+    });
+
+    const listeners = domainEventTypes.map((eventType) => {
+      const handler = () => invalidateForDomainEvent(queryClient, eventType);
+      source.addEventListener(eventType, handler);
+      return [eventType, handler] as const;
+    });
+
+    source.onerror = () => {
+      realtimeConnected = false;
+      hadDisconnectRef.current = true;
+      setStatus('reconnecting');
+    };
+
+    return () => {
+      realtimeConnected = false;
+      for (const [eventType, handler] of listeners) {
+        source.removeEventListener(eventType, handler);
+      }
+      source.close();
+    };
+  }, [queryClient]);
+
+  return status;
+}
 
 export const productsQueryOptions = () =>
   queryOptions({
@@ -79,69 +156,70 @@ export function useHealthQuery() {
   return useQuery(healthQueryOptions());
 }
 
-function useInvalidateAll() {
+function useFallbackInvalidation(events: DomainEventType[]) {
   const queryClient = useQueryClient();
-  return () =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: queryKeys.products }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.locations }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.inventory }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.checkouts }),
-    ]);
+  return () => {
+    if (realtimeConnected) {
+      return;
+    }
+    for (const eventType of events) {
+      invalidateForDomainEvent(queryClient, eventType);
+    }
+  };
 }
 
 export function useCreateProductMutation() {
-  const invalidateAll = useInvalidateAll();
+  const onSettledSync = useFallbackInvalidation(['catalog.changed']);
   return useMutation({
     mutationFn: (input: CreateProductInput) => api.createProduct(input),
-    onSuccess: invalidateAll,
+    onSuccess: onSettledSync,
   });
 }
 
 export function useCreateLocationMutation() {
-  const invalidateAll = useInvalidateAll();
+  const onSettledSync = useFallbackInvalidation(['catalog.changed']);
   return useMutation({
     mutationFn: (input: CreateLocationInput) => api.createLocation(input),
-    onSuccess: invalidateAll,
+    onSuccess: onSettledSync,
   });
 }
 
 export function useToggleLocationStatusMutation() {
-  const invalidateAll = useInvalidateAll();
+  const onSettledSync = useFallbackInvalidation(['catalog.changed']);
   return useMutation({
     mutationFn: ({ id, isActive }: { id: string; isActive: boolean }) =>
       api.setLocationStatus(id, isActive),
-    onSuccess: invalidateAll,
+    onSuccess: onSettledSync,
   });
 }
 
 export function useAddInventoryMutation() {
-  const invalidateAll = useInvalidateAll();
+  const onSettledSync = useFallbackInvalidation(['inventory.changed']);
   return useMutation({
     mutationFn: (input: AddInventoryInput) => api.addInventory(input),
-    onSuccess: invalidateAll,
+    onSuccess: onSettledSync,
   });
 }
 
 export function useStartCheckoutMutation() {
-  const invalidateAll = useInvalidateAll();
+  const onSettledSync = useFallbackInvalidation(['checkout.changed']);
   return useMutation({
     mutationFn: ({ input, idempotencyKey }: { input: CreateCheckoutInput; idempotencyKey: string }) =>
       api.startCheckout(input, idempotencyKey),
-    onSuccess: invalidateAll,
+    onSuccess: onSettledSync,
   });
 }
 
 export function useReserveCheckoutMutation() {
-  const invalidateAll = useInvalidateAll();
+  const onSettledSync = useFallbackInvalidation(['checkout.changed', 'inventory.changed']);
   return useMutation({
     mutationFn: (checkoutId: string) => api.reserveCheckout(checkoutId),
-    onSuccess: invalidateAll,
+    onSuccess: onSettledSync,
   });
 }
 
 export function usePaymentOutcomeMutation() {
-  const invalidateAll = useInvalidateAll();
+  const onSettledSync = useFallbackInvalidation(['checkout.changed', 'inventory.changed']);
   return useMutation({
     mutationFn: ({
       checkoutId,
@@ -157,20 +235,20 @@ export function usePaymentOutcomeMutation() {
       const body: AbandonCheckoutInput = retryWindowMs ? { retryWindowMs } : undefined;
       return api.markPaymentAbandoned(checkoutId, body);
     },
-    onSuccess: invalidateAll,
+    onSuccess: onSettledSync,
   });
 }
 
 export function useExpireCheckoutsMutation() {
-  const invalidateAll = useInvalidateAll();
+  const onSettledSync = useFallbackInvalidation(['checkout.changed', 'inventory.changed']);
   return useMutation({
     mutationFn: () => api.expireAbandonedCheckouts(),
-    onSuccess: invalidateAll,
+    onSuccess: onSettledSync,
   });
 }
 
 export function useSeedScenarioMutation() {
-  const invalidateAll = useInvalidateAll();
+  const onSettledSync = useFallbackInvalidation(['catalog.changed', 'inventory.changed']);
   return useMutation({
     mutationFn: async () => {
       const suffix = Math.floor(1000 + Math.random() * 9000);
@@ -218,6 +296,6 @@ export function useSeedScenarioMutation() {
 
       return product;
     },
-    onSuccess: invalidateAll,
+    onSuccess: onSettledSync,
   });
 }
