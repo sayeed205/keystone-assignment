@@ -56,16 +56,20 @@ Both `apps/api` and `apps/web` share `@keystone/contracts`: request bodies are v
   3. Iterates ranked candidates and runs an **atomic conditional update**:
      ```sql
      UPDATE inventory
-     SET reserved = reserved + $qty, updated_at = NOW()
+     SET reserved = reserved + $qty, updated_at = $now
      WHERE product_id = $productId
        AND location_id = $candidateLocationId
        AND (stock - reserved) >= $qty
+       AND EXISTS (
+         SELECT 1 FROM locations
+         WHERE id = inventory.location_id AND is_active = true
+       )
      RETURNING *
      ```
-     If a concurrent checkout claimed the top candidate first, `RETURNING` yields 0 rows and the loop falls through cleanly to the next eligible location. This prevents deadlocks and avoids coarse table locks while guaranteeing zero overselling or over-reserving.
+     If a concurrent checkout claims or deactivates the top candidate first, `RETURNING` yields 0 rows and the loop falls through cleanly to the next eligible location. This prevents deadlocks and avoids coarse table locks while guaranteeing zero overselling or over-reserving.
 - **Payment & expiry transitions:**
   - `payment-success`, `payment-failure`, and `payment-abandoned` lock the checkout row with `FOR UPDATE`, validate the state transition, and atomically update both `inventory` and `checkouts` in the same transaction.
-  - `expireAbandonedCheckouts()` atomically claims expired rows via `UPDATE checkouts SET status = 'EXPIRED' WHERE status = 'ABANDONED' AND expires_at <= $now RETURNING *`, sorts them deterministically by `(locationId, productId)` to prevent lock-order deadlocks, and releases their reservations. Even across multiple API replicas, Postgres row locks ensure each expired checkout is released at most once.
+  - `expireAbandonedCheckouts()` locks overdue `ABANDONED` rows deterministically via `SELECT ... WHERE status = 'ABANDONED' AND expires_at <= $now ORDER BY location_id, product_id, id FOR UPDATE`, releases their reservations in that order, and marks them `EXPIRED`. Even across multiple API replicas, Postgres row locks ensure each expired checkout is released at most once without lock-order deadlocks.
 
 ### 3. Checkout State Machine
 ```text
@@ -100,7 +104,7 @@ Implemented as a pure, unit-tested domain function (`rankCandidateLocations`) in
 4. Deterministic tie-breakers within the same tier: highest `available` stock, then `locationId` ascending.
 
 ### 6. Event-Driven Expiry & Real-Time UI (Zero Polling)
-- **Exact expiry timers (`CheckoutExpiryScheduler`):** Instead of polling the database on a fixed interval, abandoning a checkout schedules a targeted one-shot `SchedulerRegistry` timeout for `expiresAt - now` (canceled immediately if payment completes or fails early). On startup, `onApplicationBootstrap` sweeps any overdue `ABANDONED` rows and re-arms timers for active ones. `POST /api/checkouts/expire` remains available for deterministic manual/test execution, and the atomic `UPDATE ... WHERE status = 'ABANDONED' AND expires_at <= now RETURNING *` guarantees multi-instance safety. *(Trade-off: for multi-node scale without in-process timers, `@nestjs/bullmq` delayed jobs keyed by `checkoutId` is the natural drop-in upgrade.)*
+- **Exact expiry timers (`CheckoutExpiryScheduler`):** Instead of polling the database on a fixed interval, abandoning a checkout schedules a targeted one-shot `SchedulerRegistry` timeout for `expiresAt - now` (canceled immediately if payment completes or fails early). On startup, `CheckoutsService.onApplicationBootstrap` sweeps any overdue `ABANDONED` rows and re-arms timers for active ones. `POST /api/checkouts/expire` remains available for deterministic manual/test execution, and the `SELECT ... FOR UPDATE` + status check guarantees multi-instance safety. *(Trade-off: for multi-node scale without in-process timers, `@nestjs/bullmq` delayed jobs keyed by `checkoutId` is the natural drop-in upgrade.)*
 - **Server-Sent Events (`GET /api/events`):** Mutations and expiry sweeps push typed domain events (`catalog.changed`, `inventory.changed`, `checkout.changed`) via NestJS `@Sse()` with `@SseSignal()` cleanup and 25s keepalive comments. The React UI subscribes with `EventSource` and invalidates TanStack Query caches only when state actually changes—eliminating frontend polling.
 
 ---
