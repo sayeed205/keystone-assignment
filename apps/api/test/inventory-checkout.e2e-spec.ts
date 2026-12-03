@@ -60,7 +60,7 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
 
   async function createProduct(sku: string, name: string) {
     const res = await request(app.getHttpServer())
-      .post('/products')
+      .post('/api/products')
       .send({ sku, name })
       .expect(201);
     return res.body as { id: string; sku: string; name: string };
@@ -74,7 +74,7 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
     serviceZones?: Array<{ pincode: string; priority: number }>;
   }) {
     const res = await request(app.getHttpServer())
-      .post('/locations')
+      .post('/api/locations')
       .send(input)
       .expect(201);
     return res.body as { id: string; name: string; city: string; state: string; isActive: boolean };
@@ -82,7 +82,7 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
 
   async function addStock(productId: string, locationId: string, quantity: number) {
     const res = await request(app.getHttpServer())
-      .post('/inventory')
+      .post('/api/inventory')
       .send({ productId, locationId, quantity })
       .expect(201);
     return res.body as { stock: number; reserved: number; available: number };
@@ -99,7 +99,7 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
     idempotencyKey: string,
   ) {
     return request(app.getHttpServer())
-      .post('/checkouts')
+      .post('/api/checkouts')
       .set('Idempotency-Key', idempotencyKey)
       .send(input);
   }
@@ -130,18 +130,18 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
 
     // Must reserve stock before payment can succeed
     await request(app.getHttpServer())
-      .post(`/checkouts/${created.body.id}/payment-success`)
+      .post(`/api/checkouts/${created.body.id}/payment-success`)
       .expect(409);
 
     const reserved = await request(app.getHttpServer())
-      .post(`/checkouts/${created.body.id}/reserve`)
+      .post(`/api/checkouts/${created.body.id}/reserve`)
       .expect(200);
 
     expect(reserved.body.status).toBe('RESERVED');
     expect(reserved.body.locationId).toBe(loc.id);
 
     const availability = await request(app.getHttpServer())
-      .get(`/products/${product.id}/availability`)
+      .get(`/api/products/${product.id}/availability`)
       .expect(200);
 
     expect(availability.body.totalStock).toBe(10);
@@ -149,7 +149,7 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
     expect(availability.body.available).toBe(7);
 
     const locInventory = await request(app.getHttpServer())
-      .get(`/locations/${loc.id}/inventory`)
+      .get(`/api/locations/${loc.id}/inventory`)
       .expect(200);
     expect(locInventory.body[0]).toMatchObject({
       stock: 10,
@@ -180,17 +180,17 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
     ).expect(201);
 
     await request(app.getHttpServer())
-      .post(`/checkouts/${created.body.id}/reserve`)
+      .post(`/api/checkouts/${created.body.id}/reserve`)
       .expect(200);
 
     const paid = await request(app.getHttpServer())
-      .post(`/checkouts/${created.body.id}/payment-success`)
+      .post(`/api/checkouts/${created.body.id}/payment-success`)
       .expect(200);
 
     expect(paid.body.status).toBe('SUCCEEDED');
 
     const availability = await request(app.getHttpServer())
-      .get(`/products/${product.id}/availability`)
+      .get(`/api/products/${product.id}/availability`)
       .expect(200);
 
     expect(availability.body.totalStock).toBe(6);
@@ -219,16 +219,16 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
     ).expect(201);
 
     await request(app.getHttpServer())
-      .post(`/checkouts/${created.body.id}/reserve`)
+      .post(`/api/checkouts/${created.body.id}/reserve`)
       .expect(200);
 
     const failed = await request(app.getHttpServer())
-      .post(`/checkouts/${created.body.id}/payment-failure`)
+      .post(`/api/checkouts/${created.body.id}/payment-failure`)
       .expect(200);
     expect(failed.body.status).toBe('FAILED');
 
     const availability = await request(app.getHttpServer())
-      .get(`/products/${product.id}/availability`)
+      .get(`/api/products/${product.id}/availability`)
       .expect(200);
     expect(availability.body.totalStock).toBe(8);
     expect(availability.body.totalReserved).toBe(0);
@@ -256,11 +256,11 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
     ).expect(201);
 
     await request(app.getHttpServer())
-      .post(`/checkouts/${created.body.id}/reserve`)
+      .post(`/api/checkouts/${created.body.id}/reserve`)
       .expect(200);
 
     const abandoned = await request(app.getHttpServer())
-      .post(`/checkouts/${created.body.id}/payment-abandoned`)
+      .post(`/api/checkouts/${created.body.id}/payment-abandoned`)
       .send({ retryWindowMs: 60_000 })
       .expect(200);
     expect(abandoned.body.status).toBe('ABANDONED');
@@ -268,12 +268,12 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
     // Before expiry: sweep does nothing, stock stays reserved
     fakeClock.advanceMs(30_000);
     const sweepBefore = await request(app.getHttpServer())
-      .post('/checkouts/expire')
+      .post('/api/checkouts/expire')
       .expect(200);
     expect(sweepBefore.body.expiredCount).toBe(0);
 
     const availBefore = await request(app.getHttpServer())
-      .get(`/products/${product.id}/availability`)
+      .get(`/api/products/${product.id}/availability`)
       .expect(200);
     expect(availBefore.body.totalReserved).toBe(2);
     expect(availBefore.body.available).toBe(4);
@@ -281,20 +281,20 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
     // After expiry: sweep expires checkout and releases stock; late payment is rejected
     fakeClock.advanceMs(30_000);
     const sweepAfter = await request(app.getHttpServer())
-      .post('/checkouts/expire')
+      .post('/api/checkouts/expire')
       .expect(200);
     expect(sweepAfter.body.expiredCount).toBe(1);
     expect(sweepAfter.body.expiredCheckoutIds).toEqual([created.body.id]);
 
     const availAfter = await request(app.getHttpServer())
-      .get(`/products/${product.id}/availability`)
+      .get(`/api/products/${product.id}/availability`)
       .expect(200);
     expect(availAfter.body.totalStock).toBe(6);
     expect(availAfter.body.totalReserved).toBe(0);
     expect(availAfter.body.available).toBe(6);
 
     await request(app.getHttpServer())
-      .post(`/checkouts/${created.body.id}/payment-success`)
+      .post(`/api/checkouts/${created.body.id}/payment-success`)
       .expect(409);
   });
 
@@ -335,7 +335,7 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
     ).expect(201);
 
     const reserved = await request(app.getHttpServer())
-      .post(`/checkouts/${created.body.id}/reserve`)
+      .post(`/api/checkouts/${created.body.id}/reserve`)
       .expect(200);
 
     expect(reserved.body.locationId).toBe(prio2.id);
@@ -387,15 +387,15 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
     };
 
     const c1 = await startCheckout(delivery, 'idem-fb-1').expect(201);
-    const r1 = await request(app.getHttpServer()).post(`/checkouts/${c1.body.id}/reserve`).expect(200);
+    const r1 = await request(app.getHttpServer()).post(`/api/checkouts/${c1.body.id}/reserve`).expect(200);
     expect(r1.body.locationId).toBe(sameCity.id);
 
     const c2 = await startCheckout(delivery, 'idem-fb-2').expect(201);
-    const r2 = await request(app.getHttpServer()).post(`/checkouts/${c2.body.id}/reserve`).expect(200);
+    const r2 = await request(app.getHttpServer()).post(`/api/checkouts/${c2.body.id}/reserve`).expect(200);
     expect(r2.body.locationId).toBe(sameState.id);
 
     const c3 = await startCheckout(delivery, 'idem-fb-3').expect(201);
-    const r3 = await request(app.getHttpServer()).post(`/checkouts/${c3.body.id}/reserve`).expect(200);
+    const r3 = await request(app.getHttpServer()).post(`/api/checkouts/${c3.body.id}/reserve`).expect(200);
     expect(r3.body.locationId).toBe(otherState.id);
   });
 
@@ -425,9 +425,9 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
 
     // Retrying reserve (sequentially and in parallel) does not double-reserve stock
     const parallelReserves = await Promise.all([
-      request(app.getHttpServer()).post(`/checkouts/${first.body.id}/reserve`),
-      request(app.getHttpServer()).post(`/checkouts/${first.body.id}/reserve`),
-      request(app.getHttpServer()).post(`/checkouts/${first.body.id}/reserve`),
+      request(app.getHttpServer()).post(`/api/checkouts/${first.body.id}/reserve`),
+      request(app.getHttpServer()).post(`/api/checkouts/${first.body.id}/reserve`),
+      request(app.getHttpServer()).post(`/api/checkouts/${first.body.id}/reserve`),
     ]);
     for (const res of parallelReserves) {
       expect(res.status).toBe(200);
@@ -435,7 +435,7 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
     }
 
     const avail = await request(app.getHttpServer())
-      .get(`/products/${product.id}/availability`)
+      .get(`/api/products/${product.id}/availability`)
       .expect(200);
     expect(avail.body.totalReserved).toBe(2);
     expect(avail.body.available).toBe(3);
@@ -478,7 +478,7 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
     // Fire all 10 reserve calls simultaneously
     const reserveResponses = await Promise.all(
       createdResponses.map((r) =>
-        request(app.getHttpServer()).post(`/checkouts/${r.body.id}/reserve`),
+        request(app.getHttpServer()).post(`/api/checkouts/${r.body.id}/reserve`),
       ),
     );
 
@@ -489,7 +489,7 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
     expect(conflicts).toHaveLength(6);
 
     const availability = await request(app.getHttpServer())
-      .get(`/products/${product.id}/availability`)
+      .get(`/api/products/${product.id}/availability`)
       .expect(200);
 
     expect(availability.body.totalStock).toBe(4);
@@ -503,23 +503,23 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
 
     // Duplicate SKU -> 409
     await request(app.getHttpServer())
-      .post('/products')
+      .post('/api/products')
       .send({ sku: 'SKU-CAT-1', name: 'Duplicate' })
       .expect(409);
 
-    const allProducts = await request(app.getHttpServer()).get('/products').expect(200);
+    const allProducts = await request(app.getHttpServer()).get('/api/products').expect(200);
     expect(allProducts.body).toHaveLength(2);
 
-    const oneProduct = await request(app.getHttpServer()).get(`/products/${p1.id}`).expect(200);
+    const oneProduct = await request(app.getHttpServer()).get(`/api/products/${p1.id}`).expect(200);
     expect(oneProduct.body.sku).toBe('SKU-CAT-1');
 
     const missingId = '99999999-9999-4999-8999-999999999999';
-    await request(app.getHttpServer()).get(`/products/${missingId}`).expect(404);
-    await request(app.getHttpServer()).get(`/products/${missingId}/availability`).expect(404);
+    await request(app.getHttpServer()).get(`/api/products/${missingId}`).expect(404);
+    await request(app.getHttpServer()).get(`/api/products/${missingId}/availability`).expect(404);
 
     // Duplicate service zone pincodes -> 400
     await request(app.getHttpServer())
-      .post('/locations')
+      .post('/api/locations')
       .send({
         name: 'Bad Zones',
         city: 'Bengaluru',
@@ -546,19 +546,19 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
       state: 'Tamil Nadu',
     });
 
-    const allLocations = await request(app.getHttpServer()).get('/locations').expect(200);
+    const allLocations = await request(app.getHttpServer()).get('/api/locations').expect(200);
     expect(allLocations.body).toHaveLength(2);
 
-    const oneLoc = await request(app.getHttpServer()).get(`/locations/${loc1.id}`).expect(200);
+    const oneLoc = await request(app.getHttpServer()).get(`/api/locations/${loc1.id}`).expect(200);
     expect(oneLoc.body.serviceZones).toEqual([
       { pincode: '560001', priority: 1 },
       { pincode: '560002', priority: 2 },
     ]);
 
-    await request(app.getHttpServer()).get(`/locations/${missingId}`).expect(404);
-    await request(app.getHttpServer()).get(`/locations/${missingId}/inventory`).expect(404);
+    await request(app.getHttpServer()).get(`/api/locations/${missingId}`).expect(404);
+    await request(app.getHttpServer()).get(`/api/locations/${missingId}/inventory`).expect(404);
     await request(app.getHttpServer())
-      .patch(`/locations/${missingId}/status`)
+      .patch(`/api/locations/${missingId}/status`)
       .send({ isActive: false })
       .expect(404);
 
@@ -568,28 +568,28 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
     await addStock(p2.id, loc2.id, 5);
 
     await request(app.getHttpServer())
-      .post('/inventory')
+      .post('/api/inventory')
       .send({ productId: missingId, locationId: loc1.id, quantity: 1 })
       .expect(404);
 
-    const allInv = await request(app.getHttpServer()).get('/inventory').expect(200);
+    const allInv = await request(app.getHttpServer()).get('/api/inventory').expect(200);
     expect(allInv.body).toHaveLength(2);
 
     const filteredInv = await request(app.getHttpServer())
-      .get(`/inventory?productId=${p1.id}&locationId=${loc1.id}`)
+      .get(`/api/inventory?productId=${p1.id}&locationId=${loc1.id}`)
       .expect(200);
     expect(filteredInv.body).toHaveLength(1);
     expect(filteredInv.body[0].stock).toBe(7);
 
     // Deactivating loc1 excludes it from total availability and reservations
     const deactivated = await request(app.getHttpServer())
-      .patch(`/locations/${loc1.id}/status`)
+      .patch(`/api/locations/${loc1.id}/status`)
       .send({ isActive: false })
       .expect(200);
     expect(deactivated.body.isActive).toBe(false);
 
     const p1Avail = await request(app.getHttpServer())
-      .get(`/products/${p1.id}/availability`)
+      .get(`/api/products/${p1.id}/availability`)
       .expect(200);
     expect(p1Avail.body.totalStock).toBe(0);
     expect(p1Avail.body.available).toBe(0);
@@ -605,15 +605,15 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
     await addStock(p2.id, loc2.id, 10);
 
     const missingId = '99999999-9999-4999-8999-999999999999';
-    await request(app.getHttpServer()).get(`/checkouts/${missingId}`).expect(404);
-    await request(app.getHttpServer()).post(`/checkouts/${missingId}/reserve`).expect(404);
-    await request(app.getHttpServer()).post(`/checkouts/${missingId}/payment-success`).expect(404);
-    await request(app.getHttpServer()).post(`/checkouts/${missingId}/payment-failure`).expect(404);
-    await request(app.getHttpServer()).post(`/checkouts/${missingId}/payment-abandoned`).expect(404);
+    await request(app.getHttpServer()).get(`/api/checkouts/${missingId}`).expect(404);
+    await request(app.getHttpServer()).post(`/api/checkouts/${missingId}/reserve`).expect(404);
+    await request(app.getHttpServer()).post(`/api/checkouts/${missingId}/payment-success`).expect(404);
+    await request(app.getHttpServer()).post(`/api/checkouts/${missingId}/payment-failure`).expect(404);
+    await request(app.getHttpServer()).post(`/api/checkouts/${missingId}/payment-abandoned`).expect(404);
 
     // Idempotency validation + missing product 404
     await request(app.getHttpServer())
-      .post('/checkouts')
+      .post('/api/checkouts')
       .send({
         productId: p1.id,
         quantity: 1,
@@ -624,7 +624,7 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
       .expect(400);
 
     await request(app.getHttpServer())
-      .post('/checkouts')
+      .post('/api/checkouts')
       .set('Idempotency-Key', 'key-a')
       .send({
         productId: p1.id,
@@ -637,7 +637,7 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
       .expect(400);
 
     await request(app.getHttpServer())
-      .post('/checkouts')
+      .post('/api/checkouts')
       .send({
         productId: missingId,
         quantity: 1,
@@ -651,7 +651,7 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
     // Parallel identical POST /checkouts using body idempotencyKey
     const parallelCreates = await Promise.all(
       Array.from({ length: 4 }, () =>
-        request(app.getHttpServer()).post('/checkouts').send({
+        request(app.getHttpServer()).post('/api/checkouts').send({
           productId: p1.id,
           quantity: 2,
           deliveryPincode: '560001',
@@ -666,15 +666,15 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
     expect(createdIds.size).toBe(1);
 
     const cSuccess = parallelCreates[0].body as { id: string };
-    await request(app.getHttpServer()).post(`/checkouts/${cSuccess.id}/reserve`).expect(200);
+    await request(app.getHttpServer()).post(`/api/checkouts/${cSuccess.id}/reserve`).expect(200);
     await request(app.getHttpServer())
-      .post(`/checkouts/${cSuccess.id}/payment-abandoned`)
+      .post(`/api/checkouts/${cSuccess.id}/payment-abandoned`)
       .send({ retryWindowMs: 60_000 })
       .expect(200);
 
     // Payment succeeds on ABANDONED before expiry
     const retriedSuccess = await request(app.getHttpServer())
-      .post(`/checkouts/${cSuccess.id}/payment-success`)
+      .post(`/api/checkouts/${cSuccess.id}/payment-success`)
       .expect(200);
     expect(retriedSuccess.body.status).toBe('SUCCEEDED');
 
@@ -689,12 +689,12 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
       },
       'abandon-then-fail',
     ).expect(201);
-    await request(app.getHttpServer()).post(`/checkouts/${cFail.body.id}/reserve`).expect(200);
+    await request(app.getHttpServer()).post(`/api/checkouts/${cFail.body.id}/reserve`).expect(200);
     await request(app.getHttpServer())
-      .post(`/checkouts/${cFail.body.id}/payment-abandoned`)
+      .post(`/api/checkouts/${cFail.body.id}/payment-abandoned`)
       .expect(200); // uses default retryWindowMs
     const retriedFail = await request(app.getHttpServer())
-      .post(`/checkouts/${cFail.body.id}/payment-failure`)
+      .post(`/api/checkouts/${cFail.body.id}/payment-failure`)
       .expect(200);
     expect(retriedFail.body.status).toBe('FAILED');
 
@@ -719,26 +719,26 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
       },
       'exp-multi-2',
     ).expect(201);
-    await request(app.getHttpServer()).post(`/checkouts/${cExp1.body.id}/reserve`).expect(200);
-    await request(app.getHttpServer()).post(`/checkouts/${cExp2.body.id}/reserve`).expect(200);
+    await request(app.getHttpServer()).post(`/api/checkouts/${cExp1.body.id}/reserve`).expect(200);
+    await request(app.getHttpServer()).post(`/api/checkouts/${cExp2.body.id}/reserve`).expect(200);
     await request(app.getHttpServer())
-      .post(`/checkouts/${cExp1.body.id}/payment-abandoned`)
+      .post(`/api/checkouts/${cExp1.body.id}/payment-abandoned`)
       .send({ retryWindowMs: 5_000 })
       .expect(200);
     await request(app.getHttpServer())
-      .post(`/checkouts/${cExp2.body.id}/payment-abandoned`)
+      .post(`/api/checkouts/${cExp2.body.id}/payment-abandoned`)
       .send({ retryWindowMs: 5_000 })
       .expect(200);
 
     fakeClock.advanceMs(5_000);
-    const swept = await request(app.getHttpServer()).post('/checkouts/expire').expect(200);
+    const swept = await request(app.getHttpServer()).post('/api/checkouts/expire').expect(200);
     expect(swept.body.expiredCount).toBe(2);
 
-    const listCheckouts = await request(app.getHttpServer()).get('/checkouts').expect(200);
+    const listCheckouts = await request(app.getHttpServer()).get('/api/checkouts').expect(200);
     expect(listCheckouts.body).toHaveLength(4);
 
     const fetched = await request(app.getHttpServer())
-      .get(`/checkouts/${cSuccess.id}`)
+      .get(`/api/checkouts/${cSuccess.id}`)
       .expect(200);
     expect(fetched.body.status).toBe('SUCCEEDED');
   });

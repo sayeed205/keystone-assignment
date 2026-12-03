@@ -1,4 +1,3 @@
-import { StreamableFile } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
@@ -15,18 +14,11 @@ describe('AppController', () => {
     appController = app.get<AppController>(AppController);
   });
 
-  it('returns service metadata with health and playground routes', () => {
+  it('returns service metadata with health route', () => {
     expect(appController.getRoot()).toEqual({
       service: 'keystone-inventory-reservation',
       status: 'ok',
-      health: '/health',
-      playground: '/playground',
+      health: '/api/health',
     });
-  });
-
-  it('serves the HTML playground as a StreamableFile', () => {
-    const file = appController.getPlayground();
-    expect(file).toBeInstanceOf(StreamableFile);
-    file.getStream().destroy();
   });
 });

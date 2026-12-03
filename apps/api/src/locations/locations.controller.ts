@@ -1,15 +1,12 @@
 import { Body, Controller, Get, Param, Patch, Post } from '@nestjs/common';
-import { z } from 'zod';
 import {
   type CreateLocationInput,
+  type UpdateLocationStatusInput,
   createLocationSchema,
   locationIdParamSchema,
+  updateLocationStatusSchema,
 } from './locations.schemas.js';
 import { LocationsService } from './locations.service.js';
-
-const updateActiveSchema = z.strictObject({
-  isActive: z.boolean(),
-});
 
 @Controller('locations')
 export class LocationsController {
@@ -33,7 +30,7 @@ export class LocationsController {
   @Patch(':id/status')
   setActive(
     @Param('id', { schema: locationIdParamSchema }) id: string,
-    @Body({ schema: updateActiveSchema }) body: { isActive: boolean },
+    @Body({ schema: updateLocationStatusSchema }) body: UpdateLocationStatusInput,
   ) {
     return this.locations.setActive(id, body.isActive);
   }

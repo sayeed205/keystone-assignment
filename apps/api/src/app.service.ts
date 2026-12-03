@@ -6,8 +6,7 @@ export class AppService {
     return {
       service: 'keystone-inventory-reservation',
       status: 'ok',
-      health: '/health',
-      playground: '/playground',
+      health: '/api/health',
     };
   }
 }

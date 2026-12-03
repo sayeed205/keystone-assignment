@@ -5,7 +5,7 @@ const envSchema = z.object({
   DATABASE_URL: z
     .string()
     .trim()
-    .min(1, 'DATABASE_URL is required (e.g. postgres://user:pass@localhost:5432/keystone_inventory)'),
+    .min(1, 'DATABASE_URL is required (e.g. postgres://user:pass@localhost:5432/keystone)'),
   ABANDONED_RETRY_WINDOW_MS: z.coerce.number().int().positive().default(900_000),
   EXPIRY_SWEEP_INTERVAL_MS: z.coerce.number().int().min(0).default(5_000),
   RUN_MIGRATIONS_ON_STARTUP: z.enum(['true', 'false']).optional().default('true'),

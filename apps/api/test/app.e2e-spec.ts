@@ -22,24 +22,17 @@ describe('AppController (e2e)', () => {
     await app?.close();
   });
 
-  it('GET / returns service metadata', async () => {
-    const res = await request(app.getHttpServer()).get('/').expect(200);
+  it('GET /api returns service metadata', async () => {
+    const res = await request(app.getHttpServer()).get('/api').expect(200);
     expect(res.body).toEqual({
       service: 'keystone-inventory-reservation',
       status: 'ok',
-      health: '/health',
-      playground: '/playground',
+      health: '/api/health',
     });
   });
 
-  it('GET /health verifies database connectivity', async () => {
-    const res = await request(app.getHttpServer()).get('/health').expect(200);
+  it('GET /api/health verifies database connectivity', async () => {
+    const res = await request(app.getHttpServer()).get('/api/health').expect(200);
     expect(res.body).toEqual({ status: 'ok', database: 'up' });
-  });
-
-  it('GET /playground serves HTML UI', async () => {
-    const res = await request(app.getHttpServer()).get('/playground').expect(200);
-    expect(res.headers['content-type']).toContain('text/html');
-    expect(res.text).toContain('Keystone Inventory Reservation Playground');
   });
 });

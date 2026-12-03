@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
+import { ServeStaticModule } from '@nestjs/serve-static';
+import path from 'node:path';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { CheckoutsModule } from './checkouts/checkouts.module.js';
@@ -15,9 +17,14 @@ import { ProductsModule } from './products/products.module.js';
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
+      envFilePath: ['.env', '../../.env'],
       validate: validateEnv,
     }),
     ScheduleModule.forRoot(),
+    ServeStaticModule.forRoot({
+      rootPath: path.resolve(import.meta.dirname, '../../web/dist'),
+      exclude: /^\/api(?:\/|$)/,
+    }),
     DbModule,
     HealthModule,
     ProductsModule,
