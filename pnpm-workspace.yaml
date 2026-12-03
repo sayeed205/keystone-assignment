@@ -1,0 +1,22 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+allowBuilds:
+  "@swc/core": true
+  esbuild: true
+minimumReleaseAgeExclude:
+  - "@shadcn/registry@0.3.0"
+  - shadcn@4.24.0
+permissions:
+  "@tanstack/devtools-vite":
+    skills: true
+  "@tanstack/react-router":
+    skills: [react-router, router-query]
+  "@tanstack/router-plugin":
+    skills: true
+  drizzle-kit:
+    skills: [drizzle, drizzle-generate, drizzle-hints, drizzle-migrations, drizzle-output-modes, drizzle-pull, drizzle-push, drizzle-responses-and-errors]
+skills:
+  dirs:
+    - .agents/skills
+    - .claude/skills
