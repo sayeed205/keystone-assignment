@@ -1,9 +1,10 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { InjectDrizzle } from '@nestjs/drizzle';
 import { asc, eq } from 'drizzle-orm';
 import type { Database } from '../db/database.js';
 import { isUniqueViolation } from '../db/pg-errors.js';
 import { type ProductRow, products } from '../db/schema.js';
+import { DomainEventsService } from '../events/domain-events.service.js';
 import type { CreateProductInput, ProductResponse } from './products.schemas.js';
 
 function toProductResponse(row: ProductRow): ProductResponse {
@@ -17,7 +18,10 @@ function toProductResponse(row: ProductRow): ProductResponse {
 
 @Injectable()
 export class ProductsService {
-  constructor(@InjectDrizzle() private readonly db: Database) {}
+  constructor(
+    @InjectDrizzle() private readonly db: Database,
+    @Optional() private readonly domainEvents?: DomainEventsService,
+  ) {}
 
   async create(input: CreateProductInput): Promise<ProductResponse> {
     try {
@@ -29,6 +33,7 @@ export class ProductsService {
         })
         .returning();
 
+      this.domainEvents?.emit('catalog.changed');
       return toProductResponse(created);
     } catch (error) {
       if (isUniqueViolation(error)) {

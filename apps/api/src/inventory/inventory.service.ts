@@ -3,12 +3,14 @@ import {
   Injectable,
   InternalServerErrorException,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { InjectDrizzle } from '@nestjs/drizzle';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import type { Database, DbTransaction } from '../db/database.js';
 import { isForeignKeyViolation } from '../db/pg-errors.js';
 import { inventory, locationServiceZones, locations, products } from '../db/schema.js';
+import { DomainEventsService } from '../events/domain-events.service.js';
 import type {
   AddInventoryInput,
   InventoryItemResponse,
@@ -36,7 +38,10 @@ export interface ReservedStockResult {
 
 @Injectable()
 export class InventoryService {
-  constructor(@InjectDrizzle() private readonly db: Database) {}
+  constructor(
+    @InjectDrizzle() private readonly db: Database,
+    @Optional() private readonly domainEvents?: DomainEventsService,
+  ) {}
 
   async addStock(input: AddInventoryInput): Promise<InventoryItemResponse> {
     try {
@@ -61,6 +66,7 @@ export class InventoryService {
         productId: upserted.productId,
         locationId: upserted.locationId,
       });
+      this.domainEvents?.emit('inventory.changed');
       return rows[0];
     } catch (error) {
       if (isForeignKeyViolation(error)) {

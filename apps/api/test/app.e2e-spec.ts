@@ -16,6 +16,7 @@ describe('AppController (e2e)', () => {
     app = moduleFixture.createNestApplication();
     configureApp(app);
     await app.init();
+    await app.listen(0);
   });
 
   afterAll(async () => {
@@ -34,5 +35,28 @@ describe('AppController (e2e)', () => {
   it('GET /api/health verifies database connectivity', async () => {
     const res = await request(app.getHttpServer()).get('/api/health').expect(200);
     expect(res.body).toEqual({ status: 'ok', database: 'up' });
+  });
+
+  it('GET /api/events streams SSE connected event', async () => {
+    const address = app.getHttpServer().address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Expected TCP port for SSE test');
+    }
+
+    const controller = new AbortController();
+    const res = await fetch(`http://127.0.0.1:${address.port}/api/events`, {
+      signal: controller.signal,
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('text/event-stream');
+
+    const reader = res.body?.getReader();
+    expect(reader).toBeDefined();
+    const { value } = await reader!.read();
+    const chunk = new TextDecoder().decode(value);
+    expect(chunk).toContain('event: connected');
+
+    controller.abort();
+    await reader!.cancel().catch(() => undefined);
   });
 });

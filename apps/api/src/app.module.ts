@@ -8,6 +8,7 @@ import { AppService } from './app.service.js';
 import { CheckoutsModule } from './checkouts/checkouts.module.js';
 import { validateEnv } from './config/env.js';
 import { DbModule } from './db/db.module.js';
+import { EventsModule } from './events/events.module.js';
 import { HealthModule } from './health/health.module.js';
 import { InventoryModule } from './inventory/inventory.module.js';
 import { LocationsModule } from './locations/locations.module.js';
@@ -26,6 +27,7 @@ import { ProductsModule } from './products/products.module.js';
       exclude: /^\/api(?:\/|$)/,
     }),
     DbModule,
+    EventsModule,
     HealthModule,
     ProductsModule,
     LocationsModule,

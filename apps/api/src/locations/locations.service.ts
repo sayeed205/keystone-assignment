@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { InjectDrizzle } from '@nestjs/drizzle';
 import { asc, eq } from 'drizzle-orm';
 import type { Database } from '../db/database.js';
@@ -8,6 +8,7 @@ import {
   locationServiceZones,
   locations,
 } from '../db/schema.js';
+import { DomainEventsService } from '../events/domain-events.service.js';
 import type { CreateLocationInput, LocationResponse } from './locations.schemas.js';
 
 function toLocationResponse(row: LocationRow, zones: ServiceZoneRow[]): LocationResponse {
@@ -27,10 +28,13 @@ function toLocationResponse(row: LocationRow, zones: ServiceZoneRow[]): Location
 
 @Injectable()
 export class LocationsService {
-  constructor(@InjectDrizzle() private readonly db: Database) {}
+  constructor(
+    @InjectDrizzle() private readonly db: Database,
+    @Optional() private readonly domainEvents?: DomainEventsService,
+  ) {}
 
   async create(input: CreateLocationInput): Promise<LocationResponse> {
-    return this.db.transaction(async (tx) => {
+    const created = await this.db.transaction(async (tx) => {
       const [location] = await tx
         .insert(locations)
         .values({
@@ -57,6 +61,9 @@ export class LocationsService {
 
       return toLocationResponse(location, zones);
     });
+
+    this.domainEvents?.emit('catalog.changed');
+    return created;
   }
 
   async findAll(): Promise<LocationResponse[]> {
@@ -96,6 +103,7 @@ export class LocationsService {
       .where(eq(locationServiceZones.locationId, id))
       .orderBy(asc(locationServiceZones.priority));
 
+    this.domainEvents?.emit('catalog.changed');
     return toLocationResponse(updated, zones);
   }
 }

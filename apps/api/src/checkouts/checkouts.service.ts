@@ -8,10 +8,11 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDrizzle } from '@nestjs/drizzle';
-import { and, desc, eq, lte } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, lte } from 'drizzle-orm';
 import type { Database } from '../db/database.js';
 import { isForeignKeyViolation } from '../db/pg-errors.js';
 import { type CheckoutRow, checkouts } from '../db/schema.js';
+import { DomainEventsService } from '../events/domain-events.service.js';
 import { InventoryService } from '../inventory/inventory.service.js';
 import {
   assertCanMarkPaymentAbandoned,
@@ -57,6 +58,7 @@ export class CheckoutsService {
     private readonly inventory: InventoryService,
     @Optional() private readonly config?: ConfigService,
     @Optional() @Inject(CLOCK) private readonly clock: Clock = systemClock,
+    @Optional() private readonly domainEvents?: DomainEventsService,
   ) {
     const rawWindow = this.config?.get<string>('ABANDONED_RETRY_WINDOW_MS');
     const parsed = rawWindow ? Number(rawWindow) : NaN;
@@ -91,6 +93,7 @@ export class CheckoutsService {
         .returning();
 
       if (inserted) {
+        this.domainEvents?.emit('checkout.changed');
         return toCheckoutResponse(inserted);
       }
 
@@ -117,7 +120,7 @@ export class CheckoutsService {
   }
 
   async reserve(checkoutId: string): Promise<CheckoutResponse> {
-    return this.db.transaction(async (tx) => {
+    const result = await this.db.transaction(async (tx) => {
       const [checkout] = await tx
         .select()
         .from(checkouts)
@@ -130,7 +133,7 @@ export class CheckoutsService {
 
       const decision = evaluateReserveTransition(checkout.status);
       if (decision.action === 'RETURN_EXISTING') {
-        return toCheckoutResponse(checkout);
+        return { response: toCheckoutResponse(checkout), changed: false };
       }
 
       const reserved = await this.inventory.reserveForCheckout(tx, {
@@ -151,12 +154,17 @@ export class CheckoutsService {
         .where(eq(checkouts.id, checkoutId))
         .returning();
 
-      return toCheckoutResponse(updated);
+      return { response: toCheckoutResponse(updated), changed: true };
     });
+
+    if (result.changed) {
+      this.domainEvents?.emit('checkout.changed');
+    }
+    return result.response;
   }
 
   async markPaymentSuccess(checkoutId: string): Promise<CheckoutResponse> {
-    return this.db.transaction(async (tx) => {
+    const updated = await this.db.transaction(async (tx) => {
       const [checkout] = await tx
         .select()
         .from(checkouts)
@@ -183,7 +191,7 @@ export class CheckoutsService {
         checkout.quantity,
       );
 
-      const [updated] = await tx
+      const [saved] = await tx
         .update(checkouts)
         .set({
           status: 'SUCCEEDED',
@@ -192,12 +200,16 @@ export class CheckoutsService {
         .where(eq(checkouts.id, checkoutId))
         .returning();
 
-      return toCheckoutResponse(updated);
+      return toCheckoutResponse(saved);
     });
+
+    this.domainEvents?.notifyCheckoutResolved(updated.id);
+    this.domainEvents?.emit('checkout.changed');
+    return updated;
   }
 
   async markPaymentFailed(checkoutId: string): Promise<CheckoutResponse> {
-    return this.db.transaction(async (tx) => {
+    const updated = await this.db.transaction(async (tx) => {
       const [checkout] = await tx
         .select()
         .from(checkouts)
@@ -224,7 +236,7 @@ export class CheckoutsService {
         checkout.quantity,
       );
 
-      const [updated] = await tx
+      const [saved] = await tx
         .update(checkouts)
         .set({
           status: 'FAILED',
@@ -233,15 +245,19 @@ export class CheckoutsService {
         .where(eq(checkouts.id, checkoutId))
         .returning();
 
-      return toCheckoutResponse(updated);
+      return toCheckoutResponse(saved);
     });
+
+    this.domainEvents?.notifyCheckoutResolved(updated.id);
+    this.domainEvents?.emit('checkout.changed');
+    return updated;
   }
 
   async markPaymentAbandoned(
     checkoutId: string,
     input?: AbandonCheckoutInput,
   ): Promise<CheckoutResponse> {
-    return this.db.transaction(async (tx) => {
+    const result = await this.db.transaction(async (tx) => {
       const [checkout] = await tx
         .select()
         .from(checkouts)
@@ -258,7 +274,7 @@ export class CheckoutsService {
       const windowMs = input?.retryWindowMs ?? this.defaultRetryWindowMs;
       const expiresAt = new Date(now.getTime() + windowMs);
 
-      const [updated] = await tx
+      const [saved] = await tx
         .update(checkouts)
         .set({
           status: 'ABANDONED',
@@ -269,12 +285,16 @@ export class CheckoutsService {
         .where(eq(checkouts.id, checkoutId))
         .returning();
 
-      return toCheckoutResponse(updated);
+      return { response: toCheckoutResponse(saved), expiresAt };
     });
+
+    this.domainEvents?.notifyCheckoutAbandoned(result.response.id, result.expiresAt);
+    this.domainEvents?.emit('checkout.changed');
+    return result.response;
   }
 
   async expireAbandonedCheckouts(): Promise<ExpireCheckoutsResponse> {
-    return this.db.transaction(async (tx) => {
+    const result = await this.db.transaction(async (tx) => {
       const now = this.clock.now();
 
       const expiredRows = await tx
@@ -306,6 +326,27 @@ export class CheckoutsService {
         expiredCheckoutIds: expiredRows.map((row) => row.id),
       };
     });
+
+    if (result.expiredCount > 0) {
+      for (const id of result.expiredCheckoutIds) {
+        this.domainEvents?.notifyCheckoutResolved(id);
+      }
+      this.domainEvents?.emit('checkout.changed');
+    }
+
+    return result;
+  }
+
+  async findPendingAbandoned(): Promise<Array<{ id: string; expiresAt: Date }>> {
+    const rows = await this.db
+      .select({
+        id: checkouts.id,
+        expiresAt: checkouts.expiresAt,
+      })
+      .from(checkouts)
+      .where(and(eq(checkouts.status, 'ABANDONED'), isNotNull(checkouts.expiresAt)));
+
+    return rows.filter((row): row is { id: string; expiresAt: Date } => row.expiresAt !== null);
   }
 
   async findAll(): Promise<CheckoutResponse[]> {

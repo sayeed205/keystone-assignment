@@ -11,7 +11,6 @@ describe('validateEnv', () => {
       PORT: 3000,
       DATABASE_URL: 'postgres://admin:password@localhost:5432/keystone',
       ABANDONED_RETRY_WINDOW_MS: 900_000,
-      EXPIRY_SWEEP_INTERVAL_MS: 5_000,
       RUN_MIGRATIONS_ON_STARTUP: 'true',
     });
   });
@@ -21,7 +20,6 @@ describe('validateEnv', () => {
       PORT: '4000',
       DATABASE_URL: 'postgres://admin:password@localhost:5432/keystone',
       ABANDONED_RETRY_WINDOW_MS: '60000',
-      EXPIRY_SWEEP_INTERVAL_MS: '0',
       RUN_MIGRATIONS_ON_STARTUP: 'false',
     });
 
@@ -29,7 +27,6 @@ describe('validateEnv', () => {
       PORT: 4000,
       DATABASE_URL: 'postgres://admin:password@localhost:5432/keystone',
       ABANDONED_RETRY_WINDOW_MS: 60_000,
-      EXPIRY_SWEEP_INTERVAL_MS: 0,
       RUN_MIGRATIONS_ON_STARTUP: 'false',
     });
   });

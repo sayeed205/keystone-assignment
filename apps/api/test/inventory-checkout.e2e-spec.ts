@@ -6,6 +6,7 @@ import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import { AppModule } from '../src/app.module.js';
 import { configureApp } from '../src/app.setup.js';
+import { EXPIRY_SCHEDULER_ENABLED } from '../src/checkouts/checkout-expiry.scheduler.js';
 import { CLOCK, type Clock } from '../src/checkouts/clock.js';
 import type { Database } from '../src/db/database.js';
 
@@ -38,6 +39,8 @@ describe('Location-Based Inventory Reservation (e2e)', () => {
     })
       .overrideProvider(CLOCK)
       .useValue(fakeClock)
+      .overrideProvider(EXPIRY_SCHEDULER_ENABLED)
+      .useValue(false)
       .compile();
 
     app = moduleFixture.createNestApplication();
