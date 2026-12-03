@@ -39,7 +39,6 @@ export const checkoutsQueryOptions = () =>
   queryOptions({
     queryKey: queryKeys.checkouts,
     queryFn: api.listCheckouts,
-    refetchInterval: 5000,
   });
 
 export const availabilityQueryOptions = (productId: string) =>
@@ -53,7 +52,7 @@ export const healthQueryOptions = () =>
   queryOptions({
     queryKey: queryKeys.health,
     queryFn: api.getHealth,
-    refetchInterval: 15_000,
+    staleTime: 60_000,
   });
 
 export function useProductsQuery() {

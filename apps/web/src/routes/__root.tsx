@@ -8,6 +8,7 @@ import { useState } from 'react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { useHealthQuery, useSeedScenarioMutation } from '@/lib/queries';
+import { useRealtimeEvents } from '@/lib/use-realtime-events';
 
 export interface RouterContext {
   queryClient: QueryClient;
@@ -19,6 +20,7 @@ export const Route = createRootRouteWithContext<RouterContext>()({
 
 function RootLayout() {
   const health = useHealthQuery();
+  const streamStatus = useRealtimeEvents();
   const seedMutation = useSeedScenarioMutation();
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -31,7 +33,15 @@ function RootLayout() {
   const navLinkClass =
     'inline-flex items-center rounded-lg px-3 py-1.5 text-sm font-medium text-muted-foreground transition-[color,background-color] duration-150 hover:text-foreground hover:bg-muted [&.active]:bg-primary [&.active]:text-primary-foreground';
 
-  const isUp = health.data?.database === 'up';
+  const dbDown = health.isError || health.data?.database === 'down';
+  const live = streamStatus === 'connected' && !dbDown;
+  const statusLabel = dbDown
+    ? 'Offline'
+    : streamStatus === 'connected'
+      ? 'Live'
+      : streamStatus === 'reconnecting'
+        ? 'Reconnecting'
+        : 'Connecting';
 
   return (
     <div className="min-h-screen bg-background text-foreground">
@@ -58,14 +68,14 @@ function RootLayout() {
           <div className="flex items-center gap-3">
             <span
               className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex"
-              title={isUp ? 'PostgreSQL connected' : 'Database offline'}
+              title="Real-time Server-Sent Events connection"
             >
               <span
                 className={`size-2 rounded-full ${
-                  isUp ? 'bg-emerald-500' : health.isLoading ? 'bg-amber-400' : 'bg-red-500'
+                  live ? 'bg-emerald-500' : dbDown ? 'bg-red-500' : 'bg-amber-400'
                 }`}
               />
-              {isUp ? 'Connected' : health.isLoading ? 'Connecting' : 'Offline'}
+              {statusLabel}
             </span>
 
             <Button
