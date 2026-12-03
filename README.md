@@ -15,12 +15,14 @@ A NestJS + PostgreSQL inventory reservation service inside a Turborepo + pnpm wo
 │   ├── api/                 # NestJS 12 (SWC) + Drizzle ORM + PostgreSQL + @nestjs/serve-static
 │   │   ├── drizzle/         # Versioned SQL migrations
 │   │   ├── src/
-│   │   │   ├── checkouts/   # State machine, idempotency, locking, expiry scheduler
+│   │   │   ├── checkouts/   # State machine, idempotency, locking, exact expiry timers
+│   │   │   ├── config/      # Zod environment schema & startup validation
+│   │   │   ├── db/          # Drizzle module, schema, relations, PG error helpers
+│   │   │   ├── events/      # SSE domain events stream (/api/events)
+│   │   │   ├── health/      # DB readiness endpoint (/api/health)
 │   │   │   ├── inventory/   # Location selection ranking & atomic stock ledger
 │   │   │   ├── locations/   # Warehouse locations & service zone priorities
-│   │   │   ├── products/    # Product catalog
-│   │   │   ├── db/          # Drizzle module, schema, relations, PG error helpers
-│   │   │   └── health/      # DB readiness endpoint (/api/health)
+│   │   │   └── products/    # Product catalog
 │   │   └── test/            # Supertest + real Postgres e2e & concurrency tests
 │   └── web/                 # Vite + TanStack Router + TanStack Query + shadcn/ui (base-nova)
 ├── packages/
@@ -97,9 +99,9 @@ Implemented as a pure, unit-tested domain function (`rankCandidateLocations`) in
    3. Any active location
 4. Deterministic tie-breakers within the same tier: highest `available` stock, then `locationId` ascending.
 
-### 6. Background Expiry Trade-offs
-- `CheckoutExpiryScheduler` (`@nestjs/schedule` + `SchedulerRegistry`) sweeps expired checkouts every `EXPIRY_SWEEP_INTERVAL_MS` (default `5000` ms) with an in-process overlap guard, alongside `POST /api/checkouts/expire` for deterministic manual/test execution.
-- **Trade-off:** A delayed job queue (`@nestjs/bullmq` + Redis) would avoid periodic polling at very high throughput, at the cost of running Redis and synchronizing dual state. A Postgres composite index `(status, expires_at)` keeps periodic sweeps fast while keeping PostgreSQL as the single source of truth.
+### 6. Event-Driven Expiry & Real-Time UI (Zero Polling)
+- **Exact expiry timers (`CheckoutExpiryScheduler`):** Instead of polling the database on a fixed interval, abandoning a checkout schedules a targeted one-shot `SchedulerRegistry` timeout for `expiresAt - now` (canceled immediately if payment completes or fails early). On startup, `onApplicationBootstrap` sweeps any overdue `ABANDONED` rows and re-arms timers for active ones. `POST /api/checkouts/expire` remains available for deterministic manual/test execution, and the atomic `UPDATE ... WHERE status = 'ABANDONED' AND expires_at <= now RETURNING *` guarantees multi-instance safety. *(Trade-off: for multi-node scale without in-process timers, `@nestjs/bullmq` delayed jobs keyed by `checkoutId` is the natural drop-in upgrade.)*
+- **Server-Sent Events (`GET /api/events`):** Mutations and expiry sweeps push typed domain events (`catalog.changed`, `inventory.changed`, `checkout.changed`) via NestJS `@Sse()` with `@SseSignal()` cleanup and 25s keepalive comments. The React UI subscribes with `EventSource` and invalidates TanStack Query caches only when state actually changes—eliminating frontend polling.
 
 ---
 
@@ -178,6 +180,7 @@ pnpm run build
 | Operation | Method & Path | Notes |
 | --- | --- | --- |
 | Health check | `GET /api/health` | Verifies PostgreSQL connectivity (`SELECT 1`) |
+| Realtime events | `GET /api/events` | SSE stream pushing catalog, inventory, and checkout updates |
 | Create product | `POST /api/products` | `{ sku, name }` |
 | List / get products | `GET /api/products`, `GET /api/products/:id` | |
 | Create location | `POST /api/locations` | `{ name, city, state, isActive?, serviceZones?: [{ pincode, priority }] }` |

@@ -1,32 +1,13 @@
-# React + TypeScript + Vite
+# Keystone Web (`@keystone/web`)
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Frontend SPA for the Keystone Location-Based Inventory Reservation system, built with Vite, React, TanStack Router, TanStack Query, shadcn/ui (`base-nova`), and real-time updates via Server-Sent Events (`GET /api/events`).
 
-Currently, two official plugins are available:
+See the root [README.md](../../README.md) for architecture, setup, and test commands.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Scripts
 
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```bash
+pnpm --filter @keystone/web dev    # Start Vite dev server on :5173 (proxies /api -> :3000)
+pnpm --filter @keystone/web build  # Type-check and build production bundle to dist/
+pnpm --filter @keystone/web lint   # Run ESLint
 ```
-
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
