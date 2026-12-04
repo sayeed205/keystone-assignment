@@ -161,13 +161,13 @@ docker run --rm -p 3000:3000 \
 Ensure Postgres is running and `.env` / `apps/api/.env` points `DATABASE_URL` at your database (e2e tests `TRUNCATE` tables between test cases):
 
 ```bash
-# Unit tests (pure domain rules, state machine, idempotency, scheduler, env, health)
+# Unit tests (location selection, expiry scheduler, SSE events, DB errors, clock, env, health)
 pnpm run test
 
 # Unit test coverage
 pnpm run test:cov
 
-# E2E & parallel concurrency tests against real PostgreSQL
+# E2E tests (state machine, idempotency, concurrency, SSE, live expiry) against PostgreSQL
 pnpm run test:e2e
 
 # Type-aware lint across API and Web
@@ -188,7 +188,7 @@ pnpm run build
 | Create product | `POST /api/products` | `{ sku, name }` |
 | List / get products | `GET /api/products`, `GET /api/products/:id` | |
 | Create location | `POST /api/locations` | `{ name, city, state, isActive?, serviceZones?: [{ pincode, priority }] }` |
-| List / toggle location | `GET /api/locations`, `PATCH /api/locations/:id/status` | `{ isActive }` |
+| List / get / toggle location | `GET /api/locations`, `GET /api/locations/:id`, `PATCH /api/locations/:id/status` | `{ isActive }` |
 | Add inventory | `POST /api/inventory` | `{ productId, locationId, quantity }` |
 | Query product availability | `GET /api/products/:id/availability` | Returns `totalStock`, `totalReserved`, `available`, and location breakdown |
 | Query location inventory | `GET /api/inventory`, `GET /api/locations/:id/inventory` | Optional `?productId=&locationId=` filters |

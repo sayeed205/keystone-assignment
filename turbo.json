@@ -28,7 +28,6 @@
         "DATABASE_URL",
         "PORT",
         "ABANDONED_RETRY_WINDOW_MS",
-        "EXPIRY_SWEEP_INTERVAL_MS",
         "RUN_MIGRATIONS_ON_STARTUP"
       ]
     }

@@ -9,5 +9,5 @@ See the root [README.md](../../README.md) for architecture, setup, and test comm
 ```bash
 pnpm --filter @keystone/web dev    # Start Vite dev server on :5173 (proxies /api -> :3000)
 pnpm --filter @keystone/web build  # Type-check and build production bundle to dist/
-pnpm --filter @keystone/web lint   # Run ESLint
+pnpm --filter @keystone/web lint   # Run Oxlint
 ```
